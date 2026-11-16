@@ -1,0 +1,169 @@
+# BLL Compras — extrator de licitações
+
+Nova fase do projeto de scraping das páginas de licitação da
+[BLL Compras](https://bllcompras.com). O objetivo é o mesmo da pasta antiga:
+**ler um processo e gerar um Excel com os dados gerais e com os itens de cada
+lote**, no formato usado para montar a proposta.
+
+A diferença é que agora o código está organizado, testável e menos dependente
+de XPaths absolutos (aqueles `/html/body/div[2]/...`, que quebravam a cada
+pequena mudança de layout).
+
+## O que o programa gera
+
+Um arquivo `Licitacao_<PROMOTOR>_<Nº EDITAL>_<data>.xlsx` com três abas:
+
+| Aba | Conteúdo |
+| --- | --- |
+| **Licitação** | Cabeçalho e dados gerais do processo + itens no formato da planilha-modelo (`LOTE`, `ITEM`, `DESCRIÇÃO`, `UND`, `QTD`, `MARCA`, `VALOR`, `TOTAL`) com lote mesclado e total geral. |
+| **Itens (dados)** | Tabela plana, uma linha por item, pronta para filtro e tabela dinâmica. |
+| **Lotes** | Resumo de cada lote: título, tipo, valor de referência, exclusividade ME/EPP, local de entrega, garantia, melhor oferta etc. |
+
+Na aba **Licitação**:
+
+- A coluna `MARCA` fica vazia para preenchimento manual.
+- `VALOR` recebe o valor de referência do site.
+- `TOTAL` é uma fórmula (`=G*E`), então continua funcionando se o valor for alterado.
+- A última linha tem `VALOR TOTAL:` com `=SUM(...)`.
+
+## Estrutura da pasta
+
+```
+continuação/
+├── scrape.py                  # programa principal (linha de comando)
+├── executar.bat               # atalho para Windows
+├── requirements.txt
+├── bll_scraper/
+│   ├── models.py              # Processo, Lote, Item
+│   ├── parsing.py             # leitura do HTML, números BR, datas, tabelas
+│   ├── scraper.py             # Selenium: abrir página, clicar em lotes/itens
+│   ├── excel.py               # geração da planilha
+│   └── __init__.py
+├── tests/
+│   ├── test_parsing.py
+│   └── test_excel.py
+└── saida/                     # criada automaticamente
+```
+
+## Instalação
+
+Requisitos: Python 3.10+ e Google Chrome instalado.
+
+```bat
+cd continuação
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+O Selenium atual baixa e gerencia o ChromeDriver sozinho. Não é mais necessário
+usar `webdriver_manager`.
+
+## Como usar
+
+### Modo interativo
+
+```bat
+python scrape.py
+```
+
+O programa pede o link da licitação:
+
+```
+Insira o link da licitação BLL: https://bllcompras.com/Process/ProcessView?param1=...
+```
+
+### Passando o link direto
+
+```bat
+python scrape.py "https://bllcompras.com/Process/ProcessView?param1=..."
+```
+
+### Mais de um processo
+
+```bat
+python scrape.py "URL1" "URL2" --output-dir saida
+```
+
+Ou crie um `links.txt` com uma URL por linha (linhas com `#` são ignoradas):
+
+```bat
+python scrape.py --urls-file links.txt
+```
+
+### Opções
+
+| Opção | Para que serve |
+| --- | --- |
+| `--output-dir PASTA` | Pasta de saída (padrão: `saida`). |
+| `--abrir` | Abre a planilha no Excel/programa padrão ao terminar. |
+| `--headless` | Roda o Chrome sem janela visível. |
+| `--timeout SEGUNDOS` | Tempo máximo por etapa (padrão: 45). |
+| `--debug` | Salva os HTMLs recebidos em `saida/debug/` e mostra logs detalhados. |
+
+Também é possível dar duplo clique em `executar.bat` e colar o link.
+
+## Como funciona
+
+1. Abre a página do processo no Chrome via Selenium.
+2. Lê as informações gerais pelos **ids estáveis** do formulário
+   (`Organization`, `Number`, `AdmNumber`, `Status`, `ProposalAnalysisStart`,
+   `DisputeStart`, `DisputeKind`, `ClosingKind`, `ProductOrService`,
+   `OrgPhone`, `OrgEmail`). Se um id mudar, tenta localizar pela `<label>`.
+3. Clica no botão **Lotes**.
+4. Para cada linha de `#batchListRows`, clica no lote e espera o campo
+   `#ProcessBatchItems #Number` assumir o número esperado.
+5. Lê o painel do lote com BeautifulSoup e identifica a tabela de itens pelos
+   **cabeçalhos** (`Nº`, `Especificação`, `Unidade`, `Quant.`, `Val. Ref.`),
+   não pela posição fixa das colunas.
+6. Converte quantidade/valor no formato brasileiro para número de verdade,
+   grava as fórmulas e salva o Excel.
+
+## Problemas da versão antiga que foram corrigidos
+
+- Arquivos duplicados/corrompidos (`bll-scraper-hybrid (2).py` tinha trechos
+  colados fora de contexto e métodos repetidos). Agora há uma única
+  implementação.
+- **UND e QTD estavam trocados**: a tabela do site é
+  `Nº | Especificação | Unidade | Quant. | Val. Ref.`, mas o código antigo
+  lia a coluna 2 como quantidade. Isso aparece nas planilhas antigas com
+  `UND = "2,00"` e `QTD = "UND"`.
+- Valores gravados como texto (`"1.640,16"`) faziam as fórmulas darem
+  `#VALUE!`. Agora são números com formato de moeda/quantidade.
+- XPaths absolutos e limites fixos (30 lotes) foram substituídos por seletores
+  por id/classe e leitura do cabeçalho.
+- O `time.sleep()` fixo foi trocado por esperas explícitas (mais rápido e mais
+  confiável).
+- O programa não sobrescreve mais planilhas existentes (cria `_2`, `_3`…).
+- Log em arquivo com UTF-8 (antes os acentos viravam `�`).
+- URL validada de forma mais clara; erros por processo não derrubam os demais.
+
+## Testes
+
+Os testes não abrem navegador e não acessam o site:
+
+```bat
+python -m unittest discover -s tests -v
+```
+
+### Validação feita com processos reais
+
+- **MUNICIPIO DE JUAZEIRO DO NORTE — edital 2026.10.26.1**: 2 lotes, 9 itens,
+  total de referência R$ 1.733.300,00.
+- **MUNICIPIO DE BARROQUINHA — edital 2024090901PE** (processo mais antigo,
+  homologado): 12 lotes, 62 itens. Nas 25 linhas que também existem na
+  planilha-modelo do usuário, unidade, quantidade e numeração do item
+  coincidem; os valores unitários do lote 1 diferem porque o modelo foi
+  preenchido manualmente com outros valores.
+
+## Limitações e dicas
+
+- A BLL usa uma verificação anti-robô (reCAPTCHA invisível). Se a página não
+  carregar os lotes, tente rodar sem `--headless`, aumente `--timeout` e
+  confirme que o link ainda está válido.
+- Links com `param1=...` podem expirar; se o site abrir em branco ou der erro,
+  pegue um link novo.
+- O site pode mudar os ids/cabeçalhos. Com `--debug`, os HTMLs ficam salvos em
+  `saida/debug/` para ajustar o `parsing.py` com facilidade.
+- A planilha é gerada mesmo quando um lote falha; o log indica o que ficou de
+  fora.

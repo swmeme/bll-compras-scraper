@@ -1,0 +1,291 @@
+"""Orquestração do acesso ao site da BLL Compras com Selenium."""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+from pathlib import Path
+from urllib.parse import urlparse
+
+from selenium import webdriver
+from selenium.common.exceptions import (
+    ElementClickInterceptedException,
+    JavascriptException,
+    NoSuchElementException,
+    StaleElementReferenceException,
+    TimeoutException,
+    WebDriverException,
+)
+from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.common.by import By
+from selenium.webdriver.remote.webelement import WebElement
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
+
+from .models import Lote, Processo
+from .parsing import mesmo_numero, parse_info_gerais, parse_painel_lote
+
+logger = logging.getLogger("bll_scraper")
+
+
+class ScrapingError(RuntimeError):
+    """Erro esperado durante a extração (URL inválida, página não carregou...)."""
+
+
+class BLLScraper:
+    """Extrai informações gerais e os itens de cada lote de um processo BLL."""
+
+    def __init__(
+        self,
+        timeout: int = 45,
+        headless: bool = False,
+        debug_dir: Path | None = None,
+    ) -> None:
+        self.timeout = timeout
+        self.headless = headless
+        self.debug_dir = Path(debug_dir) if debug_dir else None
+        self.driver: webdriver.Chrome | None = None
+
+    # ------------------------------------------------------------------ API
+    def scrape(self, url: str) -> Processo:
+        """Abre o processo, extrai as informações gerais e todos os lotes."""
+        self._validar_url(url)
+        try:
+            self._abrir_navegador()
+            logger.info("Acessando a página do processo...")
+            self.driver.get(url)  # type: ignore[union-attr]
+            self._esperar_pagina_inicial()
+
+            html_inicial = self._html_painel()
+            campos = parse_info_gerais(html_inicial, url)
+            processo = Processo(url=url, campos=campos)
+            logger.info(
+                "Processo: %s | Edital: %s | Fase: %s",
+                processo.promotor or "(sem promotor)",
+                processo.numero_edital or "(sem número)",
+                campos.get("FASE", "") or "(sem fase)",
+            )
+            self._salvar_debug("processo", html_inicial, processo)
+
+            if self._abrir_lotes():
+                processo.lotes = self._coletar_lotes(processo)
+            else:
+                logger.warning("Este processo não apresenta a seção de lotes.")
+
+            logger.info(
+                "Extração concluída: %d lote(s), %d item(ns), total de referência R$ %.2f",
+                len(processo.lotes),
+                processo.total_itens,
+                processo.total_referencia,
+            )
+            return processo
+        finally:
+            self.fechar()
+
+    def fechar(self) -> None:
+        if self.driver is not None:
+            try:
+                self.driver.quit()
+            except WebDriverException:
+                pass
+            finally:
+                self.driver = None
+
+    # ------------------------------------------------------------ navegador
+    def _validar_url(self, url: str) -> None:
+        if not url or not url.strip():
+            raise ScrapingError("A URL não pode estar vazia.")
+        partes = urlparse(url.strip())
+        if partes.scheme not in {"http", "https"}:
+            raise ScrapingError("A URL precisa começar com http:// ou https://.")
+        if "bllcompras.com" not in partes.netloc.lower():
+            raise ScrapingError("A URL precisa ser do domínio bllcompras.com.")
+        if "Process/ProcessView" not in partes.path:
+            raise ScrapingError(
+                "A URL precisa ser de visualização de processo "
+                "(deve conter 'Process/ProcessView')."
+            )
+
+    def _abrir_navegador(self) -> None:
+        opcoes = Options()
+        opcoes.add_argument("--lang=pt-BR")
+        opcoes.add_argument("--disable-notifications")
+        opcoes.add_argument("--disable-gpu")
+        opcoes.add_argument("--window-size=1400,1000")
+        opcoes.add_argument("--log-level=3")
+        opcoes.add_experimental_option("excludeSwitches", ["enable-logging"])
+        if self.headless:
+            opcoes.add_argument("--headless=new")
+
+        logger.debug("Iniciando o Chrome (headless=%s)...", self.headless)
+        self.driver = webdriver.Chrome(options=opcoes)
+        self.driver.set_page_load_timeout(max(self.timeout, 60))
+
+    # ------------------------------------------------------------ utilidades
+    @property
+    def _driver(self) -> webdriver.Chrome:
+        if self.driver is None:
+            raise ScrapingError("O navegador não foi iniciado.")
+        return self.driver
+
+    def _esperar(self, condicao, descricao: str, timeout: int | None = None):
+        try:
+            return WebDriverWait(self._driver, timeout or self.timeout).until(condicao)
+        except TimeoutException as exc:
+            raise ScrapingError(f"Tempo esgotado aguardando {descricao}.") from exc
+
+    def _esperar_pagina_inicial(self) -> None:
+        self._esperar(
+            EC.presence_of_element_located((By.ID, "ProcessViewInfo")),
+            "a página do processo carregar",
+        )
+
+    def _html_painel(self) -> str:
+        elemento = self._driver.find_element(By.ID, "ProcessViewInfo")
+        return elemento.get_attribute("outerHTML") or self._driver.page_source
+
+    def _clicar(self, elemento: WebElement) -> None:
+        """Clica com fallback via JavaScript (o site usa muitas ações inline)."""
+        self._driver.execute_script(
+            "arguments[0].scrollIntoView({block: 'center', inline: 'nearest'});", elemento
+        )
+        try:
+            elemento.click()
+        except (ElementClickInterceptedException, StaleElementReferenceException, WebDriverException):
+            try:
+                self._driver.execute_script("arguments[0].click();", elemento)
+            except (JavascriptException, StaleElementReferenceException) as exc:
+                raise ScrapingError("Não foi possível clicar no elemento da página.") from exc
+
+    def _salvar_debug(self, prefixo: str, html: str, processo: Processo | None = None) -> None:
+        if self.debug_dir is None:
+            return
+        self.debug_dir.mkdir(parents=True, exist_ok=True)
+        base = " ".join(
+            parte
+            for parte in (
+                processo.promotor if processo else "",
+                processo.numero_edital if processo else "",
+            )
+            if parte
+        )
+        nome = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("_")[:50] or "processo"
+        arquivo = self.debug_dir / f"{nome}_{prefixo}.html"
+        arquivo.write_text(html, encoding="utf-8")
+        logger.debug("HTML salvo para diagnóstico: %s", arquivo)
+
+    # ----------------------------------------------------------------- lotes
+    def _abrir_lotes(self) -> bool:
+        """Clica no botão 'Lotes' e aguarda a lista de lotes aparecer."""
+        botoes = self._driver.find_elements(By.CSS_SELECTOR, "button[onclick*='GetBatchesInfo']")
+        if not botoes:
+            botoes = self._driver.find_elements(
+                By.XPATH, "//button[contains(translate(., 'LOTES', 'lotes'), 'lote')]"
+            )
+        if not botoes:
+            logger.warning("Botão 'Lotes' não encontrado nesta página.")
+            return False
+
+        logger.info("Abrindo a seção de lotes...")
+        self._clicar(botoes[0])
+        try:
+            self._esperar(
+                EC.presence_of_element_located((By.CSS_SELECTOR, "#batchListRows tr[onclick]")),
+                "a lista de lotes",
+            )
+            return True
+        except ScrapingError:
+            # Alguns processos abrem direto o painel de um lote único.
+            if self._driver.find_elements(By.ID, "ProcessBatchItems"):
+                logger.info("Processo com painel de lote único.")
+                return True
+            logger.warning(
+                "Não foi possível carregar a lista de lotes. O site pode ter pedido "
+                "verificação (captcha) ou a página demorou além do tempo limite."
+            )
+            return False
+
+    def _linhas_lotes(self) -> list[WebElement]:
+        return self._driver.find_elements(By.CSS_SELECTOR, "#batchListRows tr[onclick]")
+
+    def _coletar_lotes(self, processo: Processo) -> list[Lote]:
+        # Se o painel de um lote já estiver aberto (processo com lote único),
+        # não existe lista para percorrer.
+        if not self._linhas_lotes():
+            if self._driver.find_elements(By.ID, "ProcessBatchItems"):
+                lote = parse_painel_lote(self._html_painel())
+                self._salvar_debug("lote_unico", self._html_painel(), processo)
+                logger.info("Lote único extraído: %s item(ns).", len(lote.itens))
+                return [lote]
+            return []
+
+        total = len(self._linhas_lotes())
+        logger.info("Encontrados %d lote(s) para processar.", total)
+        lotes: list[Lote] = []
+
+        for indice in range(1, total + 1):
+            linhas = self._linhas_lotes()
+            if indice > len(linhas):
+                logger.warning("A lista de lotes mudou durante a extração; parando.")
+                break
+
+            linha = linhas[indice - 1]
+            # A célula pode vir vazia se a lista ainda estiver carregando.
+            linhas_texto = (linha.text or "").strip().splitlines()
+            numero_esperado = linhas_texto[0].strip() if linhas_texto else ""
+            if not numero_esperado:
+                numero_esperado = str(indice)
+
+            logger.info("[%d/%d] Abrindo o lote %s...", indice, total, numero_esperado)
+            try:
+                self._clicar(linha)
+                self._aguardar_painel_lote(numero_esperado)
+            except ScrapingError as exc:
+                logger.warning("%s Lote %s ignorado.", exc, numero_esperado)
+                continue
+
+            html_lote = self._html_painel()
+            lote = parse_painel_lote(html_lote, numero_esperado)
+
+            # Proteção contra painel antigo (caso o clique não tenha atualizado).
+            if lote.numero and numero_esperado and not mesmo_numero(lote.numero, numero_esperado):
+                logger.warning(
+                    "O painel exibido é do lote %s, mas o esperado era %s; ignorando.",
+                    lote.numero,
+                    numero_esperado,
+                )
+                continue
+
+            self._salvar_debug(f"lote_{numero_esperado}", html_lote, processo)
+            lotes.append(lote)
+            logger.info(
+                "Lote %s%s: %d item(ns).",
+                lote.numero or numero_esperado,
+                f" - {lote.titulo}" if lote.titulo else "",
+                len(lote.itens),
+            )
+        return lotes
+
+    def _aguardar_painel_lote(self, numero: str) -> None:
+        """Espera o painel do lote clicado substituir o painel anterior.
+
+        O site troca todo o HTML do painel via AJAX. O campo ``#Number`` é o
+        marcador confiável de que o lote correto terminou de carregar.
+        """
+        def condicao(driver: webdriver.Chrome) -> bool:
+            try:
+                campo = driver.find_element(By.CSS_SELECTOR, "#ProcessBatchItems #Number")
+                return mesmo_numero(campo.get_attribute("value"), numero)
+            except (NoSuchElementException, StaleElementReferenceException, WebDriverException):
+                return False
+
+        try:
+            WebDriverWait(self._driver, self.timeout).until(condicao)
+        except TimeoutException as exc:
+            raise ScrapingError(
+                f"O lote {numero} não carregou dentro de {self.timeout}s."
+            ) from exc
+
+        # Pequena folga para o navegador terminar de aplicar o HTML recebido.
+        time.sleep(0.3)
