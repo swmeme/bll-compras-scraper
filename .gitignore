@@ -8,3 +8,5 @@ debug/
 *.xlsx
 ~$*
 .pytest_cache/
+build/
+dist/

@@ -59,5 +59,29 @@ def pasta_do_programa() -> Path:
 
 
 def pasta_saida_padrao() -> Path:
-    """Saída padrão: ``<pasta do programa>/saida``, nunca o diretório atual."""
+    """Pasta de saída padrão.
+
+    Rodando do código, fica em ``<pasta do programa>/saida``; instalado como
+    aplicativo, fica em ``Documentos/BLL Compras`` (fora da pasta de
+    instalação, para o usuário achar as planilhas com facilidade).
+    """
+    if getattr(sys, "frozen", False):
+        return (_pasta_documentos() or Path.home()) / "BLL Compras"
     return pasta_do_programa() / "saida"
+
+
+def _pasta_documentos() -> Path | None:
+    """Pasta Documentos do usuário (funciona com OneDrive e Windows localizado)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(260)
+        # CSIDL_PERSONAL = 5 (Documentos)
+        resultado = ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buffer)
+        if resultado == 0 and buffer.value:
+            return Path(buffer.value)
+    except Exception:  # noqa: BLE001
+        pass
+    return None

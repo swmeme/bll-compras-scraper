@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import queue
+import sys
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -72,11 +73,21 @@ def _habilitar_dpi() -> None:
         pass
 
 
+def _caminho_recurso(nome: str) -> Path:
+    """Localiza arquivos empacotados junto do executável (ícone etc.)."""
+    if getattr(sys, "frozen", False):
+        base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+    else:
+        base = Path(__file__).resolve().parent.parent
+    return base / "recursos" / nome
+
+
 class AplicativoGUI(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title(TITULO)
         self.minsize(820, 660)
+        self._definir_icone()
         self._config = _carregar_config()
         self._fila: "queue.Queue" = queue.Queue()
         self._cancelar = threading.Event()
@@ -91,6 +102,12 @@ class AplicativoGUI(tk.Tk):
         self.after(150, self._processar_fila)
 
     # ------------------------------------------------------------- aparência
+    def _definir_icone(self) -> None:
+        try:
+            self.iconbitmap(default=str(_caminho_recurso("bll.ico")))
+        except Exception:  # noqa: BLE001
+            pass
+
     def _configurar_estilo(self) -> None:
         estilo = ttk.Style(self)
         if "vista" in estilo.theme_names():
@@ -695,9 +712,12 @@ class AplicativoGUI(tk.Tk):
         self.destroy()
 
 
-def main() -> int:
+def main(autoteste: bool = False) -> int:
+    """Abre a janela. ``autoteste`` só é usado na validação do executável."""
     _habilitar_dpi()
     aplicativo = AplicativoGUI()
+    if autoteste:
+        aplicativo.after(800, aplicativo.destroy)
     aplicativo.mainloop()
     return 0
 

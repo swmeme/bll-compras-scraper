@@ -26,6 +26,11 @@ O nome da pasta usa o promotor, o número do processo (edital) e a data da
 disputa (`INICIO DISPUTA`). Se o site não informar a data da disputa, o programa
 usa o fim do recebimento de propostas e, em último caso, a data da extração.
 
+Ao rodar o programa pelo código, a pasta-base é `saida/` ao lado do código. Na
+versão instalada pelo `.exe`, a pasta-base é **`Documentos\BLL Compras`** (mais
+fácil de achar e preservada ao desinstalar). A pasta pode ser trocada na
+interface.
+
 | Aba | Conteúdo |
 | --- | --- |
 | **Licitação** | Cabeçalho e dados gerais do processo + itens no formato da planilha-modelo (`LOTE`, `ITEM`, `DESCRIÇÃO`, `UND`, `QTD`, `MARCA`, `VALOR`, `TOTAL`) com lote mesclado e total geral. |
@@ -62,15 +67,61 @@ BLL Scraper/
 │   ├── test_excel.py
 │   ├── test_execucao.py
 │   └── test_nomes.py
+├── recursos/
+│   ├── bll.ico                # ícone do programa/instalador
+│   ├── bll.png
+│   └── versao_info.txt        # versão do executável (Windows)
+├── bll_scraper.spec           # receita do PyInstaller
+├── instalador.iss             # script do Inno Setup
+├── gerar_instalador.bat       # gera .exe + instalador
 └── saida/                     # criada automaticamente
 ```
 
+## Gerar o instalador
+
+Pré-requisitos: Python 3.10+, `pip` e
+[Inno Setup 6](https://jrsoftware.org/isinfo.php) (instale com
+`winget install JRSoftware.InnoSetup`).
+
+```bat
+gerar_instalador.bat
+```
+
+O script instala o PyInstaller, gera `dist\BLL Compras\BLL Compras.exe`, testa o
+executável e compila o instalador em
+`dist\Instalador BLL Compras 2.1.0.exe`.
+
+O executável é **onedir** (pasta com `BLL Compras.exe` e `_internal`), o que
+inicia mais rápido que um `.exe` único e facilita o instalador. O `selenium-manager`
+vai junto, então não é preciso baixar o ChromeDriver à parte.
+
+Observações:
+
+- O executável não é assinado digitalmente; o Windows pode exibir o aviso do
+  SmartScreen ("Mais informações" → "Executar assim mesmo") na primeira vez.
+- Ao publicar uma nova versão, ajuste `MeuAppVersao` em `instalador.iss`,
+  `VERSAO` em `bll_scraper/gui.py`, `__version__` em `bll_scraper/__init__.py`
+  e `recursos/versao_info.txt`.
+
 ## Instalação
+
+### Programa instalável (`.exe`) — recomendado para uso normal
+
+1. Rode **`Instalador BLL Compras 2.1.0.exe`**.
+2. O programa é instalado em `%LOCALAPPDATA%\Programs\BLL Compras` (não pede
+   senha de administrador) e cria atalhos na área de trabalho e no menu Iniciar.
+3. Abra pelo atalho **BLL Compras**.
+4. Para remover: Configurações → Aplicativos → BLL Compras → Desinstalar
+   (as planilhas em `Documentos\BLL Compras` são mantidas).
+
+O instalador também pode ser gerado a partir do código — veja
+[Gerar o instalador](#gerar-o-instalador) no final.
+
+### Rodando pelo código (desenvolvedor)
 
 Requisitos: Python 3.10+ e Google Chrome instalado.
 
 ```bat
-cd continuação
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
