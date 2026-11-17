@@ -35,6 +35,66 @@ class ScrapingError(RuntimeError):
     """Erro esperado durante a extração (URL inválida, página não carregou...)."""
 
 
+def abrir_navegador(timeout: int = 45, headless: bool = True) -> webdriver.Chrome:
+    """Inicia o Chrome já configurado (segundo plano por padrão).
+
+    Fica fora da classe porque a busca de editais usa exatamente o mesmo
+    navegador da extração: mesmo User-Agent, sem console e com os ajustes
+    que reduzem o bloqueio anti-robô do site.
+    """
+    opcoes = Options()
+    opcoes.add_argument("--lang=pt-BR")
+    opcoes.add_argument("--disable-notifications")
+    opcoes.add_argument("--disable-gpu")
+    opcoes.add_argument("--window-size=1400,1000")
+    opcoes.add_argument("--log-level=3")
+    opcoes.add_experimental_option("excludeSwitches", ["enable-logging"])
+    if headless:
+        opcoes.add_argument("--headless=new")
+        # Reduz as diferenças entre o Chrome normal e o headless, o que
+        # ajuda a passar pela verificação anti-robô do site.
+        opcoes.add_argument("--disable-blink-features=AutomationControlled")
+        opcoes.add_argument("--no-first-run")
+        opcoes.add_argument("--no-default-browser-check")
+
+    logger.debug("Iniciando o Chrome (headless=%s)...", headless)
+    # Sem CREATE_NO_WINDOW o chromedriver abre um console piscando na tela.
+    servico = None
+    if hasattr(subprocess, "CREATE_NO_WINDOW"):
+        servico = Service(creation_flags=subprocess.CREATE_NO_WINDOW)
+
+    driver = webdriver.Chrome(options=opcoes, service=servico)
+    driver.set_page_load_timeout(max(timeout, 60))
+
+    if headless:
+        _ajustar_para_segundo_plano(driver)
+    return driver
+
+
+def _ajustar_para_segundo_plano(driver: webdriver.Chrome) -> None:
+    """Evita sinais óbvios de automação que atrapalham o anti-robô do site."""
+    try:
+        driver.execute_cdp_cmd(
+            "Page.addScriptToEvaluateOnNewDocument",
+            {
+                "source": (
+                    "Object.defineProperty(navigator, 'webdriver', "
+                    "{get: () => undefined});"
+                )
+            },
+        )
+        agente = driver.execute_script("return navigator.userAgent;") or ""
+        if "HeadlessChrome" in agente:
+            driver.execute_cdp_cmd(
+                "Network.setUserAgentOverride",
+                {"userAgent": agente.replace("HeadlessChrome", "Chrome")},
+            )
+    except Exception:  # noqa: BLE001
+        logger.debug(
+            "Não foi possível aplicar os ajustes de segundo plano.", exc_info=True
+        )
+
+
 class BLLScraper:
     """Extrai informações gerais e os itens de cada lote de um processo BLL."""
 
@@ -110,55 +170,7 @@ class BLLScraper:
             )
 
     def _abrir_navegador(self) -> None:
-        opcoes = Options()
-        opcoes.add_argument("--lang=pt-BR")
-        opcoes.add_argument("--disable-notifications")
-        opcoes.add_argument("--disable-gpu")
-        opcoes.add_argument("--window-size=1400,1000")
-        opcoes.add_argument("--log-level=3")
-        opcoes.add_experimental_option("excludeSwitches", ["enable-logging"])
-        if self.headless:
-            opcoes.add_argument("--headless=new")
-            # Reduz as diferenças entre o Chrome normal e o headless, o que
-            # ajuda a passar pela verificação anti-robô do site.
-            opcoes.add_argument("--disable-blink-features=AutomationControlled")
-            opcoes.add_argument("--no-first-run")
-            opcoes.add_argument("--no-default-browser-check")
-
-        logger.debug("Iniciando o Chrome (headless=%s)...", self.headless)
-        # Sem CREATE_NO_WINDOW o chromedriver abre um console piscando na tela.
-        servico = None
-        if hasattr(subprocess, "CREATE_NO_WINDOW"):
-            servico = Service(creation_flags=subprocess.CREATE_NO_WINDOW)
-
-        self.driver = webdriver.Chrome(options=opcoes, service=servico)
-        self.driver.set_page_load_timeout(max(self.timeout, 60))
-
-        if self.headless:
-            self._ajustar_para_segundo_plano()
-
-    def _ajustar_para_segundo_plano(self) -> None:
-        """Evita sinais óbvios de automação que atrapalham o anti-robô do site."""
-        try:
-            self._driver.execute_cdp_cmd(
-                "Page.addScriptToEvaluateOnNewDocument",
-                {
-                    "source": (
-                        "Object.defineProperty(navigator, 'webdriver', "
-                        "{get: () => undefined});"
-                    )
-                },
-            )
-            agente = self._driver.execute_script("return navigator.userAgent;") or ""
-            if "HeadlessChrome" in agente:
-                self._driver.execute_cdp_cmd(
-                    "Network.setUserAgentOverride",
-                    {"userAgent": agente.replace("HeadlessChrome", "Chrome")},
-                )
-        except Exception:  # noqa: BLE001
-            logger.debug(
-                "Não foi possível aplicar os ajustes de segundo plano.", exc_info=True
-            )
+        self.driver = abrir_navegador(timeout=self.timeout, headless=self.headless)
 
     # ------------------------------------------------------------ utilidades
     @property

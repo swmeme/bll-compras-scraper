@@ -7,6 +7,12 @@ Exemplos:
     python scrape.py "URL1" "URL2" --output-dir saida --abrir
     python scrape.py --urls-file links.txt
 
+    # Buscar os editais no site e extrair todos os encontrados:
+    python scrape.py --buscar --atividade "MOBILIÁRIO EM GERAL" --estado CE --extrair
+
+    # Só listar as URLs (uma por linha) para usar em outro programa:
+    python scrape.py --buscar --estado CE > links.txt
+
 Por padrão o Chrome roda em segundo plano (sem janela). Use
 ``--mostrar-navegador`` se o site pedir verificação anti-robô.
 
@@ -21,12 +27,14 @@ import logging
 import sys
 from pathlib import Path
 
+from bll_scraper.editais import buscar_editais
 from bll_scraper.execucao import (
     ler_urls_de_arquivo,
     normalizar_urls,
     processar_urls,
 )
 from bll_scraper.nomes import pasta_saida_padrao
+from bll_scraper.opcoes import ATIVIDADES, ESTADOS, id_atividade, id_estado
 
 logger = logging.getLogger("bll_scraper")
 
@@ -46,7 +54,9 @@ def _configurar_log(pasta_saida: Path, debug: bool) -> Path:
     arquivo_log = pasta_saida / "bll_scraper.log"
 
     handlers: list[logging.Handler] = [
-        logging.StreamHandler(sys.stdout),
+        # Logs no stderr: o stdout fica só com as URLs listadas por --buscar,
+        # permitindo redirecionar a saída para um arquivo sem sujeira.
+        logging.StreamHandler(sys.stderr),
         logging.FileHandler(arquivo_log, encoding="utf-8"),
     ]
     logging.basicConfig(
@@ -135,16 +145,109 @@ def _criar_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Salva os HTMLs recebidos e mostra logs detalhados.",
     )
+    parser.add_argument(
+        "--buscar",
+        action="store_true",
+        help=(
+            "Pesquisa os editais no site (como em bll.org.br/editais) em vez "
+            "de usar os links informados."
+        ),
+    )
+    parser.add_argument(
+        "--atividade",
+        metavar="NOME_OU_ID",
+        help=(
+            "Atividade da busca, por nome ou id (veja --listar-opcoes). "
+            "Sem esta opção, busca em todas as atividades."
+        ),
+    )
+    parser.add_argument(
+        "--estado",
+        metavar="UF_OU_ID",
+        help=(
+            "Estado da busca, por sigla (CE) ou id (6). "
+            "Sem esta opção, busca em todos os estados."
+        ),
+    )
+    parser.add_argument(
+        "--extrair",
+        action="store_true",
+        help="Com --buscar, extrai as planilhas dos editais encontrados.",
+    )
+    parser.add_argument(
+        "--listar-opcoes",
+        action="store_true",
+        help="Lista as atividades e estados aceitos por --atividade/--estado.",
+    )
     return parser
+
+
+def _listar_opcoes() -> int:
+    """Mostra as listas aceitas por ``--atividade`` e ``--estado``."""
+    print("ATIVIDADES (id  nome):")
+    for ident, nome in ATIVIDADES.items():
+        print(f"  {ident:>3}  {nome}")
+    print("\nESTADOS (id  sigla):")
+    for sigla, ident in ESTADOS.items():
+        print(f"  {ident:>3}  {sigla}")
+    return 0
+
+
+def _buscar_editais(args: argparse.Namespace) -> list[str]:
+    """Pesquisa os editais e devolve as URLs encontradas.
+
+    Sem ``--extrair``, imprime as URLs (uma por linha) para poder redirecionar
+    a saída para um arquivo.
+    """
+    try:
+        atividade = id_atividade(args.atividade)
+        estado = id_estado(args.estado)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+
+    editais = buscar_editais(
+        atividade,
+        estado,
+        headless=not args.mostrar_navegador,
+        timeout=args.timeout,
+    )
+
+    if not editais:
+        logger.warning("Nenhum edital encontrado para esta busca.")
+        return []
+
+    logger.info("%d edital(is) encontrado(s):", len(editais))
+    for edital in editais:
+        logger.info(
+            "  %s | %s | %s | %s lote(s)",
+            edital.disputa_texto or "sem data",
+            edital.promotor,
+            edital.numero,
+            edital.lotes,
+        )
+
+    urls = [edital.url for edital in editais]
+    if not args.extrair:
+        print("\n".join(urls))
+    return urls
 
 
 def main(argv: list[str] | None = None) -> int:
     _configurar_saida_console()
     args = _criar_parser().parse_args(argv)
 
+    if args.listar_opcoes:
+        return _listar_opcoes()
+
     pasta_saida = Path(args.output_dir) if args.output_dir else pasta_saida_padrao()
     arquivo_log = _configurar_log(pasta_saida, args.debug)
-    urls = _ler_urls(args)
+
+    if args.buscar:
+        urls = _buscar_editais(args)
+        if not args.extrair:
+            return 0
+    else:
+        urls = _ler_urls(args)
 
     if not urls:
         logger.error("Nenhuma URL para processar.")
