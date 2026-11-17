@@ -2,8 +2,8 @@
 
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(2, 1, 0, 0),
-    prodvers=(2, 1, 0, 0),
+    filevers=(2, 2, 0, 0),
+    prodvers=(2, 2, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,11 +17,11 @@ VSVersionInfo(
         '040904B0',
         [StringStruct('CompanyName', 'BLL Compras'),
          StringStruct('FileDescription', 'Extrator de licitações da BLL Compras'),
-         StringStruct('FileVersion', '2.1.0'),
+         StringStruct('FileVersion', '2.2.0'),
          StringStruct('InternalName', 'BLLCompras'),
          StringStruct('OriginalFilename', 'BLL Compras.exe'),
          StringStruct('ProductName', 'BLL Compras'),
-         StringStruct('ProductVersion', '2.1.0')])
+         StringStruct('ProductVersion', '2.2.0')])
     ]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
   ]

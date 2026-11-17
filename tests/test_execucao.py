@@ -164,6 +164,18 @@ class TestExecucao(unittest.TestCase):
         self.assertEqual(scraper.timeout, 90)
         self.assertEqual(scraper.debug_dir, self.base / "debug")
 
+    def test_segundo_plano_e_o_padrao(self) -> None:
+        processar_urls([URL_1], self.base, fabrica_scraper=ScraperFalso)
+
+        self.assertTrue(ScraperFalso.criados[0].headless)
+
+    def test_pode_pedir_navegador_visivel(self) -> None:
+        processar_urls(
+            [URL_1], self.base, headless=False, fabrica_scraper=ScraperFalso
+        )
+
+        self.assertFalse(ScraperFalso.criados[0].headless)
+
 
 class TestNormalizarUrls(unittest.TestCase):
     def test_remove_vazias_comentarios_e_duplicatas(self) -> None:
