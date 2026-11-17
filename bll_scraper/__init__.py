@@ -1,7 +1,9 @@
 """Pacote de extração de licitações da BLL Compras."""
 
 from .excel import salvar_excel
+from .execucao import ler_urls_de_arquivo, normalizar_urls, processar_urls
 from .models import Item, Lote, Processo
+from .nomes import nome_pasta_processo, pasta_do_processo, pasta_saida_padrao
 from .parsing import CABECALHO_GERAL, CABECALHO_ITENS
 from .scraper import BLLScraper, ScrapingError
 
@@ -12,8 +14,14 @@ __all__ = [
     "Lote",
     "Processo",
     "salvar_excel",
+    "processar_urls",
+    "normalizar_urls",
+    "ler_urls_de_arquivo",
+    "nome_pasta_processo",
+    "pasta_do_processo",
+    "pasta_saida_padrao",
     "CABECALHO_GERAL",
     "CABECALHO_ITENS",
 ]
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"

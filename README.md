@@ -11,7 +11,20 @@ pequena mudança de layout).
 
 ## O que o programa gera
 
-Um arquivo `Licitacao_<PROMOTOR>_<Nº EDITAL>_<data>.xlsx` com três abas:
+Um arquivo `Licitacao_<PROMOTOR>_<Nº EDITAL>_<data>.xlsx` com três abas.
+
+Ele fica guardado em uma **pasta própria de cada processo**, dentro da pasta de
+saída (por padrão, `saida` ao lado do programa):
+
+```
+saida/
+└── MUNICIPIO DE BARROQUINHA - 2024090901PE - 2024-09-09/
+    └── Licitacao_MUNICIPIO DE BARROQUINHA_2024090901PE_20240909.xlsx
+```
+
+O nome da pasta usa o promotor, o número do processo (edital) e a data da
+disputa (`INICIO DISPUTA`). Se o site não informar a data da disputa, o programa
+usa o fim do recebimento de propostas e, em último caso, a data da extração.
 
 | Aba | Conteúdo |
 | --- | --- |
@@ -29,19 +42,26 @@ Na aba **Licitação**:
 ## Estrutura da pasta
 
 ```
-continuação/
+BLL Scraper/
+├── interface.bat              # abre a interface gráfica (duplo clique)
+├── interface.py               # programa da interface gráfica
 ├── scrape.py                  # programa principal (linha de comando)
-├── executar.bat               # atalho para Windows
+├── executar.bat               # atalho de linha de comando para Windows
 ├── requirements.txt
 ├── bll_scraper/
 │   ├── models.py              # Processo, Lote, Item
 │   ├── parsing.py             # leitura do HTML, números BR, datas, tabelas
 │   ├── scraper.py             # Selenium: abrir página, clicar em lotes/itens
+│   ├── execucao.py            # fluxo de extração usado pela CLI e pela interface
+│   ├── nomes.py               # nomes de pastas/arquivos e pasta de saída
 │   ├── excel.py               # geração da planilha
+│   ├── gui.py                 # janela em Tkinter
 │   └── __init__.py
 ├── tests/
 │   ├── test_parsing.py
-│   └── test_excel.py
+│   ├── test_excel.py
+│   ├── test_execucao.py
+│   └── test_nomes.py
 └── saida/                     # criada automaticamente
 ```
 
@@ -60,6 +80,21 @@ O Selenium atual baixa e gerencia o ChromeDriver sozinho. Não é mais necessár
 usar `webdriver_manager`.
 
 ## Como usar
+
+### Interface gráfica (recomendado para o dia a dia)
+
+Dê dois cliques em **`interface.bat`** (ou rode `python interface.py`).
+
+Na janela:
+
+1. Cole um ou mais links de licitação (um por linha).
+2. Confira a pasta de saída — cada processo ganha a sua própria subpasta.
+3. Clique em **Extrair planilha**.
+
+A janela mostra o andamento, o log da extração e a lista das planilhas geradas
+(duplo clique abre o arquivo). As opções e a última pasta usada ficam salvas
+para a próxima vez. A interface usa Tkinter, que já vem com o Python — não há
+dependência extra para instalar.
 
 ### Modo interativo
 
@@ -95,7 +130,7 @@ python scrape.py --urls-file links.txt
 
 | Opção | Para que serve |
 | --- | --- |
-| `--output-dir PASTA` | Pasta de saída (padrão: `saida`). |
+| `--output-dir PASTA` | Pasta-base de saída (padrão: `saida` ao lado do programa). Cada processo cria uma subpasta dentro dela. |
 | `--abrir` | Abre a planilha no Excel/programa padrão ao terminar. |
 | `--headless` | Roda o Chrome sem janela visível. |
 | `--timeout SEGUNDOS` | Tempo máximo por etapa (padrão: 45). |
