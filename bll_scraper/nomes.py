@@ -1,0 +1,63 @@
+"""Nomes de pastas e arquivos gerados a partir dos dados do processo."""
+
+from __future__ import annotations
+
+import re
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from .models import Processo
+
+_CARACTERES_INVALIDOS = re.compile(r'[\\/:*?"<>|\r\n\t]+')
+_ESPACOS = re.compile(r"\s+")
+
+# Campo usado como "número do processo" na pasta de saída.
+CAMPOS_NUMERO = ("Nº EDITAL", "Nº PROC. ADM.")
+# Datas tentadas em ordem para identificar o dia da disputa.
+CAMPOS_DATA = ("INICIO DISPUTA", "FIM REC. PROPOSTA")
+
+
+def limpar_nome(texto: object, limite: int = 80, padrao: str = "SEM_NOME") -> str:
+    """Deixa o texto seguro para nome de arquivo/pasta no Windows."""
+    nome = _CARACTERES_INVALIDOS.sub(" ", str(texto or ""))
+    nome = _ESPACOS.sub(" ", nome).strip(" .")
+    return nome[:limite].strip(" .") or padrao
+
+
+def data_disputa(processo: Processo) -> datetime:
+    """Data da disputa; cai para o fim das propostas/extração se necessário."""
+    for chave in CAMPOS_DATA:
+        valor = processo.campos.get(chave)
+        if isinstance(valor, datetime):
+            return valor
+    return processo.extraido_em
+
+
+def nome_pasta_processo(processo: Processo) -> str:
+    """Codinome da pasta: ``MUNICÍPIO - Nº DO PROCESSO - AAAA-MM-DD``."""
+    promotor = limpar_nome(processo.promotor, 60, "SEM_PROMOTOR")
+    numero = ""
+    for chave in CAMPOS_NUMERO:
+        numero = limpar_nome(processo.campos.get(chave), 40, "")
+        if numero:
+            break
+    numero = numero or "SEM_NUMERO"
+    return f"{promotor} - {numero} - {data_disputa(processo):%Y-%m-%d}"
+
+
+def pasta_do_processo(processo: Processo, pasta_base: str | Path) -> Path:
+    """Pasta exclusiva do processo dentro da pasta de saída escolhida."""
+    return Path(pasta_base) / nome_pasta_processo(processo)
+
+
+def pasta_do_programa() -> Path:
+    """Pasta onde o programa está instalado (funciona também empacotado)."""
+    if getattr(sys, "frozen", False):  # PyInstaller ou similar
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+def pasta_saida_padrao() -> Path:
+    """Saída padrão: ``<pasta do programa>/saida``, nunca o diretório atual."""
+    return pasta_do_programa() / "saida"

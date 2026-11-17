@@ -1,22 +1,29 @@
 #!/usr/bin/env python
-"""Ponto de entrada do extrator de licitações da BLL Compras.
+"""Ponto de entrada (linha de comando) do extrator de licitações da BLL Compras.
 
 Exemplos:
     python scrape.py
     python scrape.py "https://bllcompras.com/Process/ProcessView?param1=..."
     python scrape.py "URL1" "URL2" --output-dir saida --abrir
     python scrape.py --urls-file links.txt --headless
+
+Para uso sem terminal, abra a interface gráfica com ``interface.py`` ou
+``interface.bat``.
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
-import os
 import sys
 from pathlib import Path
 
-from bll_scraper import BLLScraper, ScrapingError, salvar_excel
+from bll_scraper.execucao import (
+    ler_urls_de_arquivo,
+    normalizar_urls,
+    processar_urls,
+)
+from bll_scraper.nomes import pasta_saida_padrao
 
 logger = logging.getLogger("bll_scraper")
 
@@ -53,16 +60,13 @@ def _configurar_log(pasta_saida: Path, debug: bool) -> Path:
 
 
 def _ler_urls(args: argparse.Namespace) -> list[str]:
-    urls = [url.strip() for url in args.urls if url.strip()]
+    urls = list(args.urls)
 
     if args.urls_file:
-        arquivo = Path(args.urls_file)
-        if not arquivo.is_file():
-            raise SystemExit(f"Arquivo de URLs não encontrado: {arquivo}")
-        for linha in arquivo.read_text(encoding="utf-8").splitlines():
-            linha = linha.strip()
-            if linha and not linha.startswith("#"):
-                urls.append(linha)
+        try:
+            urls.extend(ler_urls_de_arquivo(args.urls_file))
+        except FileNotFoundError as exc:
+            raise SystemExit(str(exc))
 
     if not urls:
         try:
@@ -72,14 +76,7 @@ def _ler_urls(args: argparse.Namespace) -> list[str]:
         if digitada:
             urls.append(digitada)
 
-    # Remove duplicatas mantendo a ordem.
-    vistos: set[str] = set()
-    unicas: list[str] = []
-    for url in urls:
-        if url not in vistos:
-            vistos.add(url)
-            unicas.append(url)
-    return unicas
+    return normalizar_urls(urls)
 
 
 def _criar_parser() -> argparse.ArgumentParser:
@@ -98,9 +95,12 @@ def _criar_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--output-dir",
-        default="saida",
+        default=None,
         metavar="PASTA",
-        help="Pasta onde as planilhas serão salvas (padrão: saida).",
+        help=(
+            "Pasta-base onde as pastas dos processos serão criadas "
+            "(padrão: a pasta 'saida' ao lado do programa)."
+        ),
     )
     parser.add_argument(
         "--abrir",
@@ -131,17 +131,13 @@ def main(argv: list[str] | None = None) -> int:
     _configurar_saida_console()
     args = _criar_parser().parse_args(argv)
 
-    pasta_saida = Path(args.output_dir)
+    pasta_saida = Path(args.output_dir) if args.output_dir else pasta_saida_padrao()
     arquivo_log = _configurar_log(pasta_saida, args.debug)
     urls = _ler_urls(args)
 
     if not urls:
         logger.error("Nenhuma URL para processar.")
         return 1
-
-    pasta_debug = pasta_saida / "debug" if args.debug else None
-    if pasta_debug:
-        pasta_debug.mkdir(parents=True, exist_ok=True)
 
     logger.info("=" * 70)
     logger.info("BLL Compras - extrator de licitações")
@@ -150,41 +146,17 @@ def main(argv: list[str] | None = None) -> int:
     logger.info("Log: %s", arquivo_log.resolve())
     logger.info("=" * 70)
 
-    sucessos = 0
-    falhas = 0
+    resultados = processar_urls(
+        urls,
+        pasta_saida,
+        headless=args.headless,
+        timeout=args.timeout,
+        debug=args.debug,
+        abrir=args.abrir,
+    )
 
-    for indice, url in enumerate(urls, start=1):
-        logger.info("")
-        logger.info("[%d/%d] %s", indice, len(urls), url)
-        scraper = BLLScraper(
-            timeout=args.timeout,
-            headless=args.headless,
-            debug_dir=pasta_debug,
-        )
-        try:
-            processo = scraper.scrape(url)
-            if not processo.lotes:
-                logger.warning("Nenhum lote foi extraído; a planilha será gerada mesmo assim.")
-            elif processo.total_itens == 0:
-                logger.warning("Nenhum item foi extraído dos lotes; confira o resultado.")
-
-            caminho = salvar_excel(processo, pasta_saida)
-            logger.info("Planilha salva: %s", caminho.resolve())
-            sucessos += 1
-
-            if args.abrir:
-                try:
-                    os.startfile(caminho)  # type: ignore[attr-defined]
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("Não foi possível abrir a planilha: %s", exc)
-        except ScrapingError as exc:
-            falhas += 1
-            logger.error("Falha ao extrair: %s", exc)
-        except Exception as exc:  # noqa: BLE001
-            falhas += 1
-            logger.error("Erro inesperado: %s", exc, exc_info=args.debug)
-        finally:
-            scraper.fechar()
+    sucessos = sum(1 for resultado in resultados if resultado.arquivo is not None)
+    falhas = sum(1 for resultado in resultados if resultado.erro is not None)
 
     logger.info("")
     logger.info("=" * 70)

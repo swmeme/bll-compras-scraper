@@ -1,0 +1,145 @@
+"""Fluxo completo de extração, compartilhado pela linha de comando e pela interface.
+
+Manter esse fluxo em um só lugar evita que a CLI e a interface gráfica
+divirjam com o tempo (por exemplo, uma criando o log e a outra não).
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+from pathlib import Path
+from typing import Callable, Iterable
+
+from .excel import salvar_excel
+from .models import ResultadoExecucao
+from .nomes import pasta_do_processo, pasta_saida_padrao
+from .scraper import BLLScraper, ScrapingError
+
+logger = logging.getLogger("bll_scraper")
+
+FabricaScraper = Callable[..., BLLScraper]
+AoProgresso = Callable[[int, int], None]
+
+
+def normalizar_urls(urls: Iterable[str]) -> list[str]:
+    """Apara os links, ignora linhas vazias/comentadas e remove duplicatas."""
+    vistos: set[str] = set()
+    unicas: list[str] = []
+
+    for bruto in urls:
+        url = (bruto or "").strip()
+        if not url or url.startswith("#") or url in vistos:
+            continue
+        vistos.add(url)
+        unicas.append(url)
+
+    return unicas
+
+
+def ler_urls_de_arquivo(caminho: str | Path) -> list[str]:
+    """Lê um .txt com um link por linha (# inicia comentário)."""
+    arquivo = Path(caminho)
+    if not arquivo.is_file():
+        raise FileNotFoundError(f"Arquivo de URLs não encontrado: {arquivo}")
+    return normalizar_urls(arquivo.read_text(encoding="utf-8").splitlines())
+
+
+def abrir_arquivo(caminho: str | Path) -> None:
+    """Abre um arquivo ou pasta no programa padrão do sistema."""
+    caminho_texto = str(caminho)
+    if hasattr(os, "startfile"):  # Windows
+        os.startfile(caminho_texto)  # type: ignore[attr-defined]
+        return
+
+    import webbrowser
+
+    webbrowser.open(Path(caminho_texto).resolve().as_uri())
+
+
+def processar_urls(
+    urls: Iterable[str],
+    pasta_saida: str | Path | None = None,
+    *,
+    headless: bool = False,
+    timeout: int = 45,
+    debug: bool = False,
+    abrir: bool = False,
+    cancelado: threading.Event | None = None,
+    fabrica_scraper: FabricaScraper = BLLScraper,
+    ao_progresso: AoProgresso | None = None,
+) -> list[ResultadoExecucao]:
+    """Extrai cada URL e gera a planilha correspondente.
+
+    A ``pasta_saida`` é a pasta-base (padrão: ``saida`` ao lado do programa).
+    Para cada processo é criada uma subpasta ``MUNICÍPIO - Nº - data``.
+
+    Um erro em um processo não interrompe os demais. O parâmetro ``cancelado``
+    permite interromper o lote de URLs **entre** um processo e outro; a URL em
+    andamento é sempre concluída para não deixar o Chrome órfão.
+    """
+    lista = normalizar_urls(urls)
+    base = Path(pasta_saida) if pasta_saida else pasta_saida_padrao()
+    base.mkdir(parents=True, exist_ok=True)
+    pasta_debug = base / "debug" if debug else None
+
+    resultados: list[ResultadoExecucao] = []
+    total = len(lista)
+
+    for indice, url in enumerate(lista, start=1):
+        if cancelado is not None and cancelado.is_set():
+            logger.info("Extração interrompida pelo usuário.")
+            break
+
+        logger.info("")
+        logger.info("[%d/%d] %s", indice, total, url)
+        resultado = ResultadoExecucao(url=url)
+        scraper = fabrica_scraper(
+            timeout=timeout,
+            headless=headless,
+            debug_dir=pasta_debug,
+        )
+
+        try:
+            processo = scraper.scrape(url)
+            if not processo.lotes:
+                logger.warning(
+                    "Nenhum lote foi extraído; a planilha será gerada mesmo assim."
+                )
+            elif processo.total_itens == 0:
+                logger.warning(
+                    "Nenhum item foi extraído dos lotes; confira o resultado."
+                )
+
+            caminho = salvar_excel(processo, pasta_do_processo(processo, base))
+            logger.info("Planilha salva: %s", caminho.resolve())
+            resultado.processo = processo
+            resultado.arquivo = caminho
+
+            if abrir:
+                try:
+                    abrir_arquivo(caminho)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Não foi possível abrir a planilha: %s", exc)
+        except ScrapingError as exc:
+            resultado.erro = str(exc)
+            logger.error("Falha ao extrair: %s", exc)
+        except Exception as exc:  # noqa: BLE001
+            resultado.erro = f"Erro inesperado: {exc}"
+            logger.error("Erro inesperado: %s", exc, exc_info=debug)
+        finally:
+            try:
+                scraper.fechar()
+            except Exception:  # noqa: BLE001
+                logger.debug("Falha ao fechar o navegador.", exc_info=True)
+
+        resultados.append(resultado)
+
+        if ao_progresso is not None:
+            try:
+                ao_progresso(indice, total)
+            except Exception:  # noqa: BLE001
+                logger.debug("Falha no callback de progresso.", exc_info=True)
+
+    return resultados

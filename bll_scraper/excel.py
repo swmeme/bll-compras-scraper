@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -13,6 +11,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
 from .models import Processo
+from .nomes import limpar_nome
 from .parsing import CABECALHO_GERAL, CABECALHO_ITENS
 
 AZUL = "1F4E78"
@@ -51,12 +50,6 @@ def _valor_int_ou_texto(valor: str) -> int | str:
     if texto.isdigit():
         return int(texto)
     return texto
-
-
-def _limpar_nome_arquivo(texto: Any, limite: int) -> str:
-    nome = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", str(texto or ""))
-    nome = re.sub(r"\s+", " ", nome).strip(" .")
-    return nome[:limite].strip(" .") or "SEM_NOME"
 
 
 def _caminho_disponivel(pasta: Path, nome_base: str) -> Path:
@@ -294,10 +287,10 @@ def salvar_excel(
     ws.freeze_panes = "A5"
 
     if nome_arquivo:
-        nome_base = _limpar_nome_arquivo(Path(nome_arquivo).stem, 120)
+        nome_base = limpar_nome(Path(nome_arquivo).stem, 120)
     else:
-        promotor = _limpar_nome_arquivo(processo.promotor, 40)
-        edital = _limpar_nome_arquivo(processo.numero_edital, 20)
+        promotor = limpar_nome(processo.promotor, 40)
+        edital = limpar_nome(processo.numero_edital, 20)
         data = processo.extraido_em.strftime("%Y%m%d")
         nome_base = f"Licitacao_{promotor}_{edital}_{data}"
 
