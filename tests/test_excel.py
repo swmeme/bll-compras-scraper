@@ -126,13 +126,32 @@ class TestExcel(unittest.TestCase):
         self.assertEqual(ws["L2"].value, 2)
         self.assertEqual(ws["L3"].value, 1)
 
-    def test_nao_sobrescreve_arquivo(self) -> None:
+    def test_substitui_planilha_do_mesmo_processo(self) -> None:
         processo = _processo_exemplo()
         primeiro = salvar_excel(processo, self.pasta)
+
+        # Uma sobra de uma execução antiga (mesmo processo) não deve ficar.
+        repetida = self.pasta / "Licitacao_MUNICIPIO DE EXEMPLO_PE-012 2025_2.xlsx"
+        repetida.write_bytes(b"antiga")
+
         segundo = salvar_excel(processo, self.pasta)
 
-        self.assertNotEqual(primeiro, segundo)
-        self.assertTrue(segundo.name.endswith("_2.xlsx"))
+        self.assertEqual(primeiro, segundo)
+        self.assertFalse(repetida.exists())
+        self.assertEqual(len(list(self.pasta.glob("Licitacao_*.xlsx"))), 1)
+
+    def test_descricao_dos_itens_quebra_linha(self) -> None:
+        processo = _processo_exemplo()
+        caminho = salvar_excel(processo, self.pasta)
+
+        licitacao = load_workbook(caminho)["Licitação"]
+        dados = load_workbook(caminho)["Itens (dados)"]
+
+        # Descrição do item (C5) e da aba de dados (D2) com texto quebrado.
+        self.assertTrue(licitacao["C5"].alignment.wrap_text)
+        self.assertTrue(dados["D2"].alignment.wrap_text)
+        # A coluna é larga o bastante para o texto não ficar espremido.
+        self.assertGreaterEqual(licitacao.column_dimensions["C"].width, 40)
 
 
 if __name__ == "__main__":

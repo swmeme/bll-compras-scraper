@@ -4,7 +4,7 @@
 Exemplos:
     python scrape.py
     python scrape.py "https://bllcompras.com/Process/ProcessView?param1=..."
-    python scrape.py "URL1" "URL2" --output-dir saida --abrir
+    python scrape.py "URL1" "URL2" --output-dir saida
     python scrape.py --urls-file links.txt
 
     # Buscar os editais no site e extrair todos os encontrados:
@@ -114,11 +114,6 @@ def _criar_parser() -> argparse.ArgumentParser:
             "Pasta-base onde as pastas dos processos serão criadas "
             "(padrão: a pasta 'saida' ao lado do programa)."
         ),
-    )
-    parser.add_argument(
-        "--abrir",
-        action="store_true",
-        help="Abre a planilha no programa padrão ao terminar.",
     )
     parser.add_argument(
         "--mostrar-navegador",
@@ -266,7 +261,6 @@ def main(argv: list[str] | None = None) -> int:
         headless=not args.mostrar_navegador,
         timeout=args.timeout,
         debug=args.debug,
-        abrir=args.abrir,
     )
 
     sucessos = sum(1 for resultado in resultados if resultado.arquivo is not None)

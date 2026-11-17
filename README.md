@@ -40,6 +40,8 @@ interface.
 Na aba **Licitação**:
 
 - A coluna `MARCA` fica vazia para preenchimento manual.
+- A `DESCRIÇÃO` do item tem o texto quebrado em várias linhas e a altura da
+  linha é ajustada, para o texto completo ficar legível.
 - `VALOR` recebe o valor de referência do site.
 - `TOTAL` é uma fórmula (`=G*E`), então continua funcionando se o valor for alterado.
 - A última linha tem `VALOR TOTAL:` com `=SUM(...)`.
@@ -89,7 +91,7 @@ gerar_instalador.bat
 
 O script instala o PyInstaller, gera `dist\BLL Compras\BLL Compras.exe`, testa o
 executável e compila o instalador em
-`dist\Instalador BLL Compras 2.3.0.exe`.
+`dist\Instalador BLL Compras 2.4.0.exe`.
 
 O executável é **onedir** (pasta com `BLL Compras.exe` e `_internal`), o que
 inicia mais rápido que um `.exe` único e facilita o instalador. O `selenium-manager`
@@ -107,7 +109,7 @@ Observações:
 
 ### Programa instalável (`.exe`) — recomendado para uso normal
 
-1. Rode **`Instalador BLL Compras 2.3.0.exe`**.
+1. Rode **`Instalador BLL Compras 2.4.0.exe`**.
 2. O programa é instalado em `%LOCALAPPDATA%\Programs\BLL Compras` (não pede
    senha de administrador) e cria atalhos na área de trabalho e no menu Iniciar.
 3. Abra pelo atalho **BLL Compras**.
@@ -138,22 +140,27 @@ Dê dois cliques em **`interface.bat`** (ou rode `python interface.py`).
 
 Na janela:
 
-1. (Opcional) Em **1. Buscar editais no site**, escolha a **atividade** e o
-   **estado** (ou deixe "Todas as atividades"/"Todos os estados") e clique em
-   **Buscar editais**. A aba **Editais encontrados** lista as licitações
-   disponíveis em https://bll.org.br/editais/.
+1. Escolha a **atividade** e o **estado** (ou deixe "Todas as atividades"/"Todos
+   os estados") e clique em **Buscar editais**. A aba **Buscar editais** lista
+   as licitações disponíveis em https://bll.org.br/editais/.
 2. Selecione um ou mais editais (Ctrl/Shift ou **Selecionar todos**) e clique
    em **Extrair selecionados**. Também é possível colar links manualmente na
    aba **Links manuais** e clicar em **Extrair links colados**.
 3. Confira a pasta de saída — cada processo ganha a sua própria subpasta.
 
+Em cada nova busca, os processos que já apareceram antes ficam **em vermelho** e
+um aviso no topo mostra quantas licitações são novas (com o botão **Selecionar
+novas**). O histórico fica no arquivo `bll_historico.json` dentro da pasta de
+saída. Se um processo for extraído de novo, a planilha antiga é substituída —
+não ficam cópias repetidas.
+
 A janela mostra o andamento, o log da extração e a lista das planilhas geradas
 (duplo clique abre o arquivo; na lista de editais, duplo clique abre a página do
-processo no navegador). O Chrome roda **em segundo plano**, sem janela; se o
-site pedir verificação, desmarque "Executar em segundo plano" na aba de opções.
-As opções, a última pasta e a última atividade/estado usados ficam salvos para a
-próxima vez. A interface usa Tkinter, que já vem com o Python — não há
-dependência extra para instalar.
+processo no navegador). A planilha **não abre sozinha** ao terminar. O Chrome
+roda **em segundo plano**, sem janela; se o site pedir verificação, desmarque
+"Executar em segundo plano" na aba de opções. As opções, a última pasta e a
+última atividade/estado usados ficam salvos para a próxima vez. A interface usa
+Tkinter, que já vem com o Python — não há dependência extra para instalar.
 
 ### Modo interativo
 
@@ -212,7 +219,6 @@ isso a saída padrão (`stdout`) fica só com as URLs quando não se usa
 | Opção | Para que serve |
 | --- | --- |
 | `--output-dir PASTA` | Pasta-base de saída (padrão: `saida` ao lado do programa). Cada processo cria uma subpasta dentro dela. |
-| `--abrir` | Abre a planilha no Excel/programa padrão ao terminar. |
 | `--mostrar-navegador` | Mostra a janela do Chrome (use só se o site pedir verificação). |
 | `--headless` | Mantido por compatibilidade: o padrão já é rodar sem janela. |
 | `--timeout SEGUNDOS` | Tempo máximo por etapa (padrão: 45). |
@@ -266,7 +272,7 @@ Para extrair cada processo:
   por id/classe e leitura do cabeçalho.
 - O `time.sleep()` fixo foi trocado por esperas explícitas (mais rápido e mais
   confiável).
-- O programa não sobrescreve mais planilhas existentes (cria `_2`, `_3`…).
+- O programa substitui a planilha do processo em vez de criar `_2`, `_3`…
 - Log em arquivo com UTF-8 (antes os acentos viravam `�`).
 - URL validada de forma mais clara; erros por processo não derrubam os demais.
 
@@ -300,6 +306,11 @@ python -m unittest discover -s tests -v
   novos só aparecem em uma nova busca.
 - Links com `param1=...` podem expirar; se o site abrir em branco ou der erro,
   pegue um link novo (na busca, os links são gerados na hora e já vêm válidos).
+- O histórico de buscas (`bll_historico.json`) fica dentro da pasta de saída. Se
+  você trocar de pasta, a nova pasta começa sem histórico e todos os processos
+  aparecem como novos na primeira busca.
+- Se a planilha estiver aberta no Excel, a substituição falha com um aviso:
+  feche o arquivo e extraia de novo.
 - O site pode mudar os ids/cabeçalhos. Com `--debug`, os HTMLs ficam salvos em
   `saida/debug/` para ajustar o `parsing.py` com facilidade.
 - A planilha é gerada mesmo quando um lote falha; o log indica o que ficou de
