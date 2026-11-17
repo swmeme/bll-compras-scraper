@@ -89,7 +89,7 @@ gerar_instalador.bat
 
 O script instala o PyInstaller, gera `dist\BLL Compras\BLL Compras.exe`, testa o
 executável e compila o instalador em
-`dist\Instalador BLL Compras 2.1.0.exe`.
+`dist\Instalador BLL Compras 2.2.0.exe`.
 
 O executável é **onedir** (pasta com `BLL Compras.exe` e `_internal`), o que
 inicia mais rápido que um `.exe` único e facilita o instalador. O `selenium-manager`
@@ -107,7 +107,7 @@ Observações:
 
 ### Programa instalável (`.exe`) — recomendado para uso normal
 
-1. Rode **`Instalador BLL Compras 2.1.0.exe`**.
+1. Rode **`Instalador BLL Compras 2.2.0.exe`**.
 2. O programa é instalado em `%LOCALAPPDATA%\Programs\BLL Compras` (não pede
    senha de administrador) e cria atalhos na área de trabalho e no menu Iniciar.
 3. Abra pelo atalho **BLL Compras**.
@@ -143,9 +143,11 @@ Na janela:
 3. Clique em **Extrair planilha**.
 
 A janela mostra o andamento, o log da extração e a lista das planilhas geradas
-(duplo clique abre o arquivo). As opções e a última pasta usada ficam salvas
-para a próxima vez. A interface usa Tkinter, que já vem com o Python — não há
-dependência extra para instalar.
+(duplo clique abre o arquivo). O Chrome roda **em segundo plano**, sem janela;
+se o site pedir verificação, desmarque "Executar em segundo plano" na aba de
+opções. As opções e a última pasta usada ficam salvas para a próxima vez. A
+interface usa Tkinter, que já vem com o Python — não há dependência extra para
+instalar.
 
 ### Modo interativo
 
@@ -183,7 +185,8 @@ python scrape.py --urls-file links.txt
 | --- | --- |
 | `--output-dir PASTA` | Pasta-base de saída (padrão: `saida` ao lado do programa). Cada processo cria uma subpasta dentro dela. |
 | `--abrir` | Abre a planilha no Excel/programa padrão ao terminar. |
-| `--headless` | Roda o Chrome sem janela visível. |
+| `--mostrar-navegador` | Mostra a janela do Chrome (use só se o site pedir verificação). |
+| `--headless` | Mantido por compatibilidade: o padrão já é rodar sem janela. |
 | `--timeout SEGUNDOS` | Tempo máximo por etapa (padrão: 45). |
 | `--debug` | Salva os HTMLs recebidos em `saida/debug/` e mostra logs detalhados. |
 
@@ -191,7 +194,8 @@ Também é possível dar duplo clique em `executar.bat` e colar o link.
 
 ## Como funciona
 
-1. Abre a página do processo no Chrome via Selenium.
+1. Abre a página do processo no Chrome em **segundo plano** (headless), via
+   Selenium — nenhuma janela do navegador aparece.
 2. Lê as informações gerais pelos **ids estáveis** do formulário
    (`Organization`, `Number`, `AdmNumber`, `Status`, `ProposalAnalysisStart`,
    `DisputeStart`, `DisputeKind`, `ClosingKind`, `ProductOrService`,
@@ -244,9 +248,10 @@ python -m unittest discover -s tests -v
 
 ## Limitações e dicas
 
-- A BLL usa uma verificação anti-robô (reCAPTCHA invisível). Se a página não
-  carregar os lotes, tente rodar sem `--headless`, aumente `--timeout` e
-  confirme que o link ainda está válido.
+- A BLL usa uma verificação anti-robô (reCAPTCHA invisível). Por padrão o Chrome
+  roda em segundo plano; se a página não carregar os lotes, use
+  `--mostrar-navegador` (ou desmarque "Executar em segundo plano" na interface),
+  aumente `--timeout` e confirme que o link ainda está válido.
 - Links com `param1=...` podem expirar; se o site abrir em branco ou der erro,
   pegue um link novo.
 - O site pode mudar os ids/cabeçalhos. Com `--debug`, os HTMLs ficam salvos em

@@ -5,7 +5,10 @@ Exemplos:
     python scrape.py
     python scrape.py "https://bllcompras.com/Process/ProcessView?param1=..."
     python scrape.py "URL1" "URL2" --output-dir saida --abrir
-    python scrape.py --urls-file links.txt --headless
+    python scrape.py --urls-file links.txt
+
+Por padrão o Chrome roda em segundo plano (sem janela). Use
+``--mostrar-navegador`` se o site pedir verificação anti-robô.
 
 Para uso sem terminal, abra a interface gráfica com ``interface.py`` ou
 ``interface.bat``.
@@ -108,9 +111,17 @@ def _criar_parser() -> argparse.ArgumentParser:
         help="Abre a planilha no programa padrão ao terminar.",
     )
     parser.add_argument(
+        "--mostrar-navegador",
+        action="store_true",
+        help=(
+            "Mostra a janela do Chrome durante a extração. Use apenas se o "
+            "site pedir verificação (o padrão é segundo plano)."
+        ),
+    )
+    parser.add_argument(
         "--headless",
         action="store_true",
-        help="Executa o Chrome sem interface visível.",
+        help="Mantido por compatibilidade: o padrão já é rodar sem janela.",
     )
     parser.add_argument(
         "--timeout",
@@ -149,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
     resultados = processar_urls(
         urls,
         pasta_saida,
-        headless=args.headless,
+        headless=not args.mostrar_navegador,
         timeout=args.timeout,
         debug=args.debug,
         abrir=args.abrir,

@@ -62,7 +62,7 @@ def processar_urls(
     urls: Iterable[str],
     pasta_saida: str | Path | None = None,
     *,
-    headless: bool = False,
+    headless: bool = True,
     timeout: int = 45,
     debug: bool = False,
     abrir: bool = False,
@@ -83,6 +83,11 @@ def processar_urls(
     base = Path(pasta_saida) if pasta_saida else pasta_saida_padrao()
     base.mkdir(parents=True, exist_ok=True)
     pasta_debug = base / "debug" if debug else None
+
+    logger.info(
+        "Modo de execução: %s",
+        "segundo plano (Chrome invisível)" if headless else "navegador visível",
+    )
 
     resultados: list[ResultadoExecucao] = []
     total = len(lista)

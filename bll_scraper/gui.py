@@ -25,7 +25,7 @@ from .nomes import pasta_saida_padrao
 logger = logging.getLogger("bll_scraper")
 
 TITULO = "BLL Compras — Extrator de Licitações"
-VERSAO = "2.1"
+VERSAO = "2.2"
 COR_PRIMARIA = "#1f4e78"
 COR_PRIMARIA_ATIVA = "#173d5e"
 COR_TEXTO_CLARO = "#dbe5f1"
@@ -242,7 +242,7 @@ class AplicativoGUI(tk.Tk):
         quadro.grid(row=3, column=0, sticky="ew", padx=12, pady=6)
 
         self.var_abrir = tk.BooleanVar(value=True)
-        self.var_mostrar = tk.BooleanVar(value=True)
+        self.var_segundo_plano = tk.BooleanVar(value=True)
         self.var_debug = tk.BooleanVar(value=False)
         self.var_timeout = tk.StringVar(value="45")
 
@@ -253,12 +253,12 @@ class AplicativoGUI(tk.Tk):
         )
         self.chk_abrir.grid(row=0, column=0, sticky="w", padx=(0, 18))
 
-        self.chk_mostrar = ttk.Checkbutton(
+        self.chk_segundo_plano = ttk.Checkbutton(
             quadro,
-            text="Mostrar o navegador durante a extração",
-            variable=self.var_mostrar,
+            text="Executar em segundo plano (sem mostrar o Chrome)",
+            variable=self.var_segundo_plano,
         )
-        self.chk_mostrar.grid(row=0, column=1, sticky="w", padx=(0, 18))
+        self.chk_segundo_plano.grid(row=0, column=1, sticky="w", padx=(0, 18))
 
         self.chk_debug = ttk.Checkbutton(
             quadro,
@@ -280,6 +280,15 @@ class AplicativoGUI(tk.Tk):
         )
         self.spin_timeout.grid(row=0, column=1, padx=(6, 4))
         ttk.Label(tempo, text="s").grid(row=0, column=2)
+
+        ttk.Label(
+            quadro,
+            text=(
+                "Em segundo plano o Chrome não aparece. Se o site pedir "
+                "verificação, desmarque a opção e tente de novo."
+            ),
+            style="Dica.TLabel",
+        ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
     def _criar_acoes(self) -> None:
         quadro = ttk.Frame(self)
@@ -383,7 +392,9 @@ class AplicativoGUI(tk.Tk):
             self.var_pasta.set(pasta)
 
         self.var_abrir.set(bool(self._config.get("abrir", True)))
-        self.var_mostrar.set(bool(self._config.get("mostrar", True)))
+        # O segundo plano é o padrão do programa; configurações antigas que
+        # guardavam "mostrar o navegador" não são reaproveitadas.
+        self.var_segundo_plano.set(bool(self._config.get("segundo_plano", True)))
         self.var_debug.set(bool(self._config.get("debug", False)))
 
         try:
@@ -396,7 +407,7 @@ class AplicativoGUI(tk.Tk):
         dados = {
             "pasta": self.var_pasta.get().strip(),
             "abrir": self.var_abrir.get(),
-            "mostrar": self.var_mostrar.get(),
+            "segundo_plano": self.var_segundo_plano.get(),
             "debug": self.var_debug.get(),
             "timeout": self._timeout(),
         }
@@ -519,7 +530,7 @@ class AplicativoGUI(tk.Tk):
         )
 
         opcoes = {
-            "headless": not self.var_mostrar.get(),
+            "headless": self.var_segundo_plano.get(),
             "timeout": self._timeout(),
             "debug": self.var_debug.get(),
             "abrir": self.var_abrir.get(),
@@ -590,7 +601,7 @@ class AplicativoGUI(tk.Tk):
         self.entry_pasta.configure(state=estado)
         self.btn_pasta.configure(state=estado)
         self.spin_timeout.configure(state=estado)
-        for caixa in (self.chk_abrir, self.chk_mostrar, self.chk_debug):
+        for caixa in (self.chk_abrir, self.chk_segundo_plano, self.chk_debug):
             caixa.configure(state=estado)
 
     def _limpar_resultados(self) -> None:
@@ -688,8 +699,8 @@ class AplicativoGUI(tk.Tk):
                 "BLL Compras",
                 "Nenhuma planilha foi gerada.\n\n"
                 f"{falhas[0].erro}\n\n"
-                "Confira o link, a conexão e tente sem marcar "
-                "'Mostrar o navegador' desmarcado (o site tem verificação anti-robô).",
+                "Confira o link e a conexão. Se o site pediu verificação "
+                "(anti-robô), desmarque 'Executar em segundo plano' e tente de novo.",
             )
         elif falhas:
             messagebox.showwarning(

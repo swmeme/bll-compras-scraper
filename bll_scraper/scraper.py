@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import subprocess
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -18,6 +19,7 @@ from selenium.common.exceptions import (
     WebDriverException,
 )
 from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support import expected_conditions as EC
@@ -39,7 +41,7 @@ class BLLScraper:
     def __init__(
         self,
         timeout: int = 45,
-        headless: bool = False,
+        headless: bool = True,
         debug_dir: Path | None = None,
     ) -> None:
         self.timeout = timeout
@@ -117,10 +119,46 @@ class BLLScraper:
         opcoes.add_experimental_option("excludeSwitches", ["enable-logging"])
         if self.headless:
             opcoes.add_argument("--headless=new")
+            # Reduz as diferenças entre o Chrome normal e o headless, o que
+            # ajuda a passar pela verificação anti-robô do site.
+            opcoes.add_argument("--disable-blink-features=AutomationControlled")
+            opcoes.add_argument("--no-first-run")
+            opcoes.add_argument("--no-default-browser-check")
 
         logger.debug("Iniciando o Chrome (headless=%s)...", self.headless)
-        self.driver = webdriver.Chrome(options=opcoes)
+        # Sem CREATE_NO_WINDOW o chromedriver abre um console piscando na tela.
+        servico = None
+        if hasattr(subprocess, "CREATE_NO_WINDOW"):
+            servico = Service(creation_flags=subprocess.CREATE_NO_WINDOW)
+
+        self.driver = webdriver.Chrome(options=opcoes, service=servico)
         self.driver.set_page_load_timeout(max(self.timeout, 60))
+
+        if self.headless:
+            self._ajustar_para_segundo_plano()
+
+    def _ajustar_para_segundo_plano(self) -> None:
+        """Evita sinais óbvios de automação que atrapalham o anti-robô do site."""
+        try:
+            self._driver.execute_cdp_cmd(
+                "Page.addScriptToEvaluateOnNewDocument",
+                {
+                    "source": (
+                        "Object.defineProperty(navigator, 'webdriver', "
+                        "{get: () => undefined});"
+                    )
+                },
+            )
+            agente = self._driver.execute_script("return navigator.userAgent;") or ""
+            if "HeadlessChrome" in agente:
+                self._driver.execute_cdp_cmd(
+                    "Network.setUserAgentOverride",
+                    {"userAgent": agente.replace("HeadlessChrome", "Chrome")},
+                )
+        except Exception:  # noqa: BLE001
+            logger.debug(
+                "Não foi possível aplicar os ajustes de segundo plano.", exc_info=True
+            )
 
     # ------------------------------------------------------------ utilidades
     @property
