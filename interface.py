@@ -45,7 +45,7 @@ def main() -> int:
         _avisar(exc)
         return 1
 
-    return abrir_interface()
+    return abrir_interface(autoteste="--autoteste" in sys.argv[1:])
 
 
 if __name__ == "__main__":

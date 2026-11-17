@@ -5,7 +5,9 @@ from __future__ import annotations
 import unittest
 from datetime import datetime
 from pathlib import Path
+import sys
 
+from bll_scraper import nomes
 from bll_scraper.models import Processo
 from bll_scraper.nomes import (
     limpar_nome,
@@ -71,6 +73,18 @@ class TestNomes(unittest.TestCase):
         self.assertEqual(pasta_saida_padrao(), pasta_do_programa() / "saida")
         self.assertEqual(pasta_saida_padrao().name, "saida")
         self.assertEqual(pasta_do_programa(), Path(__file__).resolve().parent.parent)
+
+    def test_pasta_saida_padrao_quando_instalado(self) -> None:
+        original = getattr(sys, "frozen", None)
+        sys.frozen = True  # type: ignore[attr-defined]
+        try:
+            esperado = (nomes._pasta_documentos() or Path.home()) / "BLL Compras"
+            self.assertEqual(pasta_saida_padrao(), esperado)
+        finally:
+            if original is None:
+                del sys.frozen  # type: ignore[attr-defined]
+            else:
+                sys.frozen = original  # type: ignore[attr-defined]
 
 
 if __name__ == "__main__":
