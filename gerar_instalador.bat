@@ -45,7 +45,7 @@ echo.
 echo ============================================================
 echo  Pronto!
 echo  Executavel: dist\BLL Compras\BLL Compras.exe
-echo  Instalador: dist\Instalador BLL Compras 2.2.0.exe
+echo  Instalador: dist\Instalador BLL Compras 2.3.0.exe
 echo ============================================================
 if not defined BLL_NO_PAUSE pause
 exit /b 0

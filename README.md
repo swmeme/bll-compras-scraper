@@ -89,7 +89,7 @@ gerar_instalador.bat
 
 O script instala o PyInstaller, gera `dist\BLL Compras\BLL Compras.exe`, testa o
 executável e compila o instalador em
-`dist\Instalador BLL Compras 2.2.0.exe`.
+`dist\Instalador BLL Compras 2.3.0.exe`.
 
 O executável é **onedir** (pasta com `BLL Compras.exe` e `_internal`), o que
 inicia mais rápido que um `.exe` único e facilita o instalador. O `selenium-manager`
@@ -107,7 +107,7 @@ Observações:
 
 ### Programa instalável (`.exe`) — recomendado para uso normal
 
-1. Rode **`Instalador BLL Compras 2.2.0.exe`**.
+1. Rode **`Instalador BLL Compras 2.3.0.exe`**.
 2. O programa é instalado em `%LOCALAPPDATA%\Programs\BLL Compras` (não pede
    senha de administrador) e cria atalhos na área de trabalho e no menu Iniciar.
 3. Abra pelo atalho **BLL Compras**.
@@ -138,16 +138,22 @@ Dê dois cliques em **`interface.bat`** (ou rode `python interface.py`).
 
 Na janela:
 
-1. Cole um ou mais links de licitação (um por linha).
-2. Confira a pasta de saída — cada processo ganha a sua própria subpasta.
-3. Clique em **Extrair planilha**.
+1. (Opcional) Em **1. Buscar editais no site**, escolha a **atividade** e o
+   **estado** (ou deixe "Todas as atividades"/"Todos os estados") e clique em
+   **Buscar editais**. A aba **Editais encontrados** lista as licitações
+   disponíveis em https://bll.org.br/editais/.
+2. Selecione um ou mais editais (Ctrl/Shift ou **Selecionar todos**) e clique
+   em **Extrair selecionados**. Também é possível colar links manualmente na
+   aba **Links manuais** e clicar em **Extrair links colados**.
+3. Confira a pasta de saída — cada processo ganha a sua própria subpasta.
 
 A janela mostra o andamento, o log da extração e a lista das planilhas geradas
-(duplo clique abre o arquivo). O Chrome roda **em segundo plano**, sem janela;
-se o site pedir verificação, desmarque "Executar em segundo plano" na aba de
-opções. As opções e a última pasta usada ficam salvas para a próxima vez. A
-interface usa Tkinter, que já vem com o Python — não há dependência extra para
-instalar.
+(duplo clique abre o arquivo; na lista de editais, duplo clique abre a página do
+processo no navegador). O Chrome roda **em segundo plano**, sem janela; se o
+site pedir verificação, desmarque "Executar em segundo plano" na aba de opções.
+As opções, a última pasta e a última atividade/estado usados ficam salvos para a
+próxima vez. A interface usa Tkinter, que já vem com o Python — não há
+dependência extra para instalar.
 
 ### Modo interativo
 
@@ -179,6 +185,28 @@ Ou crie um `links.txt` com uma URL por linha (linhas com `#` são ignoradas):
 python scrape.py --urls-file links.txt
 ```
 
+### Buscando os editais do site
+
+```bat
+:: busca + extrai (uma planilha por processo)
+python scrape.py --buscar --atividade "MOBILIÁRIO EM GERAL" --estado CE --extrair
+
+:: só lista as URLs encontradas (uma por linha) em links.txt
+python scrape.py --buscar --estado CE > links.txt
+
+:: todas as atividades e todos os estados (pode levar vários minutos)
+python scrape.py --buscar --extrair
+
+:: mostra os nomes/ids aceitos em --atividade e --estado
+python scrape.py --listar-opcoes
+```
+
+Sem `--atividade`/`--estado` a busca percorre todas as combinações — o site não
+tem uma opção "todos", então o programa consulta cada par atividade × estado e
+junta os resultados, sem repetir processos. Os logs vão para o `stderr`, por
+isso a saída padrão (`stdout`) fica só com as URLs quando não se usa
+`--extrair`.
+
 ### Opções
 
 | Opção | Para que serve |
@@ -189,10 +217,24 @@ python scrape.py --urls-file links.txt
 | `--headless` | Mantido por compatibilidade: o padrão já é rodar sem janela. |
 | `--timeout SEGUNDOS` | Tempo máximo por etapa (padrão: 45). |
 | `--debug` | Salva os HTMLs recebidos em `saida/debug/` e mostra logs detalhados. |
+| `--buscar` | Pesquisa os editais no site em vez de usar os links informados. |
+| `--atividade NOME_OU_ID` | Atividade da busca (id ou nome). Sem ela, todas as atividades. |
+| `--estado UF_OU_ID` | Estado da busca (sigla ou id). Sem ele, todos os estados. |
+| `--extrair` | Com `--buscar`, extrai as planilhas dos editais encontrados. |
+| `--listar-opcoes` | Lista as atividades e estados aceitos na busca. |
 
 Também é possível dar duplo clique em `executar.bat` e colar o link.
 
 ## Como funciona
+
+A **busca de editais** repete o que o formulário de https://bll.org.br/editais/
+faz: abre `Process/ProcessSearchActivity`, resolve o reCAPTCHA invisível com o
+`ExecuteCaptcha` da própria página e consulta `GetProcessByActivity` para cada
+par atividade × estado. As linhas são lidas com BeautifulSoup, os processos
+repetidos são removidos (promotor + número — o `param1` do link muda a cada
+consulta) e o resultado é ordenado pela data da disputa.
+
+Para extrair cada processo:
 
 1. Abre a página do processo no Chrome em **segundo plano** (headless), via
    Selenium — nenhuma janela do navegador aparece.
@@ -252,8 +294,12 @@ python -m unittest discover -s tests -v
   roda em segundo plano; se a página não carregar os lotes, use
   `--mostrar-navegador` (ou desmarque "Executar em segundo plano" na interface),
   aumente `--timeout` e confirme que o link ainda está válido.
+- A busca em **todas as atividades e todos os estados** consulta 253 × 27
+  combinações e pode levar alguns minutos; escolher uma atividade ou um estado
+  deixa a busca quase instantânea. A lista é um retrato do momento — editais
+  novos só aparecem em uma nova busca.
 - Links com `param1=...` podem expirar; se o site abrir em branco ou der erro,
-  pegue um link novo.
+  pegue um link novo (na busca, os links são gerados na hora e já vêm válidos).
 - O site pode mudar os ids/cabeçalhos. Com `--debug`, os HTMLs ficam salvos em
   `saida/debug/` para ajustar o `parsing.py` com facilidade.
 - A planilha é gerada mesmo quando um lote falha; o log indica o que ficou de

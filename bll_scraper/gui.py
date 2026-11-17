@@ -14,24 +14,31 @@ import queue
 import sys
 import threading
 import tkinter as tk
+import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from urllib.parse import urlparse
 
+from .editais import Edital, buscar_editais
 from .execucao import abrir_arquivo, normalizar_urls, processar_urls
 from .models import ResultadoExecucao
 from .nomes import pasta_saida_padrao
+from .opcoes import ATIVIDADES, ESTADOS
 
 logger = logging.getLogger("bll_scraper")
 
 TITULO = "BLL Compras — Extrator de Licitações"
-VERSAO = "2.2"
+VERSAO = "2.3"
 COR_PRIMARIA = "#1f4e78"
 COR_PRIMARIA_ATIVA = "#173d5e"
 COR_TEXTO_CLARO = "#dbe5f1"
 COR_AVISO = "#a15c00"
 COR_ERRO = "#b00020"
 COR_SUCESSO = "#1b6b2a"
+
+TODAS_ATIVIDADES = "Todas as atividades"
+TODOS_ESTADOS = "Todos os estados"
+_ID_ATIVIDADE_POR_NOME = {nome: ident for ident, nome in ATIVIDADES.items()}
 
 _ARQUIVO_CONFIG = Path(
     os.getenv("APPDATA") or Path.home()
@@ -86,13 +93,14 @@ class AplicativoGUI(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title(TITULO)
-        self.minsize(820, 660)
+        self.minsize(900, 700)
         self._definir_icone()
         self._config = _carregar_config()
         self._fila: "queue.Queue" = queue.Queue()
         self._cancelar = threading.Event()
         self._thread: threading.Thread | None = None
         self._em_execucao = False
+        self._editais: list[Edital] = []
 
         self._configurar_estilo()
         self._construir()
@@ -123,7 +131,7 @@ class AplicativoGUI(tk.Tk):
         estilo.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"))
 
     def _centralizar(self) -> None:
-        largura, altura = 1000, 780
+        largura, altura = 1040, 800
         tela_l = self.winfo_screenwidth()
         tela_a = self.winfo_screenheight()
         x = max((tela_l - largura) // 2, 0)
@@ -132,17 +140,14 @@ class AplicativoGUI(tk.Tk):
 
     def _construir(self) -> None:
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(6, weight=1)
-        self.rowconfigure(7, weight=2)
+        self.rowconfigure(1, weight=1)
 
         self._criar_cabecalho()
-        self._criar_links()
+        self._criar_abas()
         self._criar_pasta()
         self._criar_opcoes()
         self._criar_acoes()
         self._criar_progresso()
-        self._criar_resultados()
-        self._criar_log()
 
     def _criar_cabecalho(self) -> None:
         cabecalho = tk.Frame(self, bg=COR_PRIMARIA)
@@ -175,14 +180,138 @@ class AplicativoGUI(tk.Tk):
             font=("Segoe UI", 8),
         ).grid(row=0, column=1, rowspan=2, sticky="e", padx=18)
 
-    def _criar_links(self) -> None:
-        quadro = ttk.LabelFrame(
-            self, text="1. Links das licitações", style="Titulo.TLabelframe", padding=10
-        )
-        quadro.grid(row=1, column=0, sticky="ew", padx=12, pady=(12, 6))
-        quadro.columnconfigure(0, weight=1)
+    def _criar_abas(self) -> None:
+        """Abas principais: busca, links manuais, planilhas e detalhes."""
+        self.abas = ttk.Notebook(self)
+        self.abas.grid(row=1, column=0, sticky="nsew", padx=12, pady=(8, 4))
 
-        topo = ttk.Frame(quadro)
+        self.aba_busca = ttk.Frame(self.abas, padding=8)
+        self.aba_links = ttk.Frame(self.abas, padding=8)
+        self.aba_planilhas = ttk.Frame(self.abas, padding=8)
+        self.aba_log = ttk.Frame(self.abas, padding=8)
+
+        for aba, titulo in (
+            (self.aba_busca, "Buscar editais"),
+            (self.aba_links, "Links manuais"),
+            (self.aba_planilhas, "Planilhas geradas"),
+            (self.aba_log, "Detalhes"),
+        ):
+            self.abas.add(aba, text=titulo)
+
+        self._montar_aba_busca()
+        self._montar_aba_links()
+        self._montar_aba_planilhas()
+        self._montar_aba_log()
+
+    def _montar_aba_busca(self) -> None:
+        """Filtros de atividade/estado e a lista de editais encontrados."""
+        aba = self.aba_busca
+        aba.columnconfigure(0, weight=1)
+        aba.rowconfigure(3, weight=1)
+
+        filtros = ttk.Frame(aba)
+        filtros.grid(row=0, column=0, columnspan=2, sticky="ew")
+        filtros.columnconfigure(1, weight=1)
+
+        self.var_atividade = tk.StringVar(value=TODAS_ATIVIDADES)
+        self.var_estado = tk.StringVar(value=TODOS_ESTADOS)
+
+        ttk.Label(filtros, text="Atividade:").grid(row=0, column=0, sticky="w")
+        self.cmb_atividade = ttk.Combobox(
+            filtros,
+            textvariable=self.var_atividade,
+            state="readonly",
+            values=[TODAS_ATIVIDADES, *ATIVIDADES.values()],
+        )
+        self.cmb_atividade.grid(row=0, column=1, sticky="ew", padx=(6, 14))
+
+        ttk.Label(filtros, text="Estado:").grid(row=0, column=2, sticky="w")
+        self.cmb_estado = ttk.Combobox(
+            filtros,
+            textvariable=self.var_estado,
+            state="readonly",
+            width=5,
+            values=[TODOS_ESTADOS, *ESTADOS],
+        )
+        self.cmb_estado.grid(row=0, column=3, sticky="w", padx=6)
+
+        self.btn_buscar = ttk.Button(
+            filtros, text="Buscar editais", command=self._iniciar_busca
+        )
+        self.btn_buscar.grid(row=0, column=4, padx=(10, 0))
+
+        ttk.Label(
+            aba,
+            text=(
+                "O site exige atividade e estado. Em 'Todas as atividades' e "
+                "'Todos os estados' o programa consulta todas as combinações "
+                "e pode levar alguns minutos."
+            ),
+            style="Dica.TLabel",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 8))
+
+        botoes = ttk.Frame(aba)
+        botoes.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+
+        self.btn_selecionar_todos = ttk.Button(
+            botoes, text="Selecionar todos", command=self._selecionar_todos_editais
+        )
+        self.btn_selecionar_todos.pack(side="left")
+
+        self.btn_limpar_selecao = ttk.Button(
+            botoes, text="Limpar seleção", command=self._limpar_selecao_editais
+        )
+        self.btn_limpar_selecao.pack(side="left", padx=(6, 0))
+
+        self.btn_extrair_editais = ttk.Button(
+            botoes, text="Extrair selecionados", command=self._extrair_selecionados
+        )
+        self.btn_extrair_editais.pack(side="left", padx=(6, 0))
+
+        self.lbl_editais = ttk.Label(
+            botoes, text="Nenhuma busca realizada.", style="Dica.TLabel"
+        )
+        self.lbl_editais.pack(side="left", padx=(12, 0))
+
+        colunas = ("promotor", "numero", "modalidade", "lotes", "disputa", "objeto")
+        self.tree_editais = ttk.Treeview(
+            aba, columns=colunas, show="headings", selectmode="extended"
+        )
+        # Larguras somadas cabem na janela padrão; a coluna "objeto" estica
+        # para ocupar a sobra e o restante rola na horizontal.
+        titulos = {
+            "promotor": ("Promotor", 220),
+            "numero": ("Nº do processo", 120),
+            "modalidade": ("Modalidade", 115),
+            "lotes": ("Lotes", 50),
+            "disputa": ("Disputa", 110),
+            "objeto": ("Objeto", 320),
+        }
+        for coluna, (titulo, largura) in titulos.items():
+            self.tree_editais.heading(coluna, text=titulo)
+            self.tree_editais.column(
+                coluna, width=largura, anchor="w", stretch=coluna == "objeto"
+            )
+        self.tree_editais.grid(row=3, column=0, sticky="nsew")
+        self.tree_editais.bind("<Double-1>", self._abrir_edital)
+
+        rolagem = ttk.Scrollbar(aba, orient="vertical", command=self.tree_editais.yview)
+        rolagem.grid(row=3, column=1, sticky="ns")
+        rolagem_h = ttk.Scrollbar(
+            aba, orient="horizontal", command=self.tree_editais.xview
+        )
+        rolagem_h.grid(row=4, column=0, columnspan=2, sticky="ew")
+        self.tree_editais.configure(
+            yscrollcommand=rolagem.set, xscrollcommand=rolagem_h.set
+        )
+
+    def _montar_aba_links(self) -> None:
+        """Alternativa à busca: colar os links manualmente."""
+        aba = self.aba_links
+        aba.columnconfigure(0, weight=1)
+        aba.rowconfigure(1, weight=1)
+
+        topo = ttk.Frame(aba)
         topo.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
         topo.columnconfigure(0, weight=1)
         ttk.Label(
@@ -198,8 +327,8 @@ class AplicativoGUI(tk.Tk):
         )
 
         self.txt_links = tk.Text(
-            quadro,
-            height=4,
+            aba,
+            height=8,
             wrap="word",
             font=("Consolas", 10),
             relief="solid",
@@ -207,17 +336,17 @@ class AplicativoGUI(tk.Tk):
             highlightthickness=0,
             undo=True,
         )
-        self.txt_links.grid(row=1, column=0, sticky="ew")
+        self.txt_links.grid(row=1, column=0, sticky="nsew")
 
-        rolagem = ttk.Scrollbar(quadro, orient="vertical", command=self.txt_links.yview)
+        rolagem = ttk.Scrollbar(aba, orient="vertical", command=self.txt_links.yview)
         rolagem.grid(row=1, column=1, sticky="ns")
         self.txt_links.configure(yscrollcommand=rolagem.set)
 
     def _criar_pasta(self) -> None:
         quadro = ttk.LabelFrame(
-            self, text="2. Onde salvar as planilhas", style="Titulo.TLabelframe", padding=10
+            self, text="Onde salvar as planilhas", style="Titulo.TLabelframe", padding=8
         )
-        quadro.grid(row=2, column=0, sticky="ew", padx=12, pady=6)
+        quadro.grid(row=2, column=0, sticky="ew", padx=12, pady=2)
         quadro.columnconfigure(0, weight=1)
 
         self.var_pasta = tk.StringVar(value=str(pasta_saida_padrao()))
@@ -237,9 +366,9 @@ class AplicativoGUI(tk.Tk):
 
     def _criar_opcoes(self) -> None:
         quadro = ttk.LabelFrame(
-            self, text="3. Opções", style="Titulo.TLabelframe", padding=10
+            self, text="Opções", style="Titulo.TLabelframe", padding=8
         )
-        quadro.grid(row=3, column=0, sticky="ew", padx=12, pady=6)
+        quadro.grid(row=3, column=0, sticky="ew", padx=12, pady=2)
 
         self.var_abrir = tk.BooleanVar(value=True)
         self.var_segundo_plano = tk.BooleanVar(value=True)
@@ -248,14 +377,14 @@ class AplicativoGUI(tk.Tk):
 
         self.chk_abrir = ttk.Checkbutton(
             quadro,
-            text="Abrir a planilha automaticamente ao terminar",
+            text="Abrir a planilha ao terminar",
             variable=self.var_abrir,
         )
         self.chk_abrir.grid(row=0, column=0, sticky="w", padx=(0, 18))
 
         self.chk_segundo_plano = ttk.Checkbutton(
             quadro,
-            text="Executar em segundo plano (sem mostrar o Chrome)",
+            text="Executar em segundo plano",
             variable=self.var_segundo_plano,
         )
         self.chk_segundo_plano.grid(row=0, column=1, sticky="w", padx=(0, 18))
@@ -292,11 +421,11 @@ class AplicativoGUI(tk.Tk):
 
     def _criar_acoes(self) -> None:
         quadro = ttk.Frame(self)
-        quadro.grid(row=4, column=0, sticky="ew", padx=12, pady=(6, 0))
+        quadro.grid(row=4, column=0, sticky="ew", padx=12, pady=(4, 0))
 
         self.btn_extrair = tk.Button(
             quadro,
-            text="Extrair planilha",
+            text="Extrair links colados",
             command=self._iniciar,
             bg=COR_PRIMARIA,
             fg="white",
@@ -322,7 +451,7 @@ class AplicativoGUI(tk.Tk):
 
     def _criar_progresso(self) -> None:
         quadro = ttk.Frame(self)
-        quadro.grid(row=5, column=0, sticky="sew", padx=12, pady=(10, 0))
+        quadro.grid(row=5, column=0, sticky="sew", padx=12, pady=(6, 8))
         quadro.columnconfigure(0, weight=1)
 
         self.lbl_status = ttk.Label(quadro, text="Pronto para começar.")
@@ -331,19 +460,14 @@ class AplicativoGUI(tk.Tk):
         self.progresso = ttk.Progressbar(quadro, mode="determinate", maximum=1, value=0)
         self.progresso.grid(row=1, column=0, sticky="ew", pady=(4, 0))
 
-    def _criar_resultados(self) -> None:
-        quadro = ttk.LabelFrame(
-            self,
-            text="Planilhas geradas (dê um duplo clique para abrir)",
-            style="Titulo.TLabelframe",
-            padding=8,
-        )
-        quadro.grid(row=6, column=0, sticky="nsew", padx=12, pady=(10, 6))
-        quadro.columnconfigure(0, weight=1)
-        quadro.rowconfigure(0, weight=1)
+    def _montar_aba_planilhas(self) -> None:
+        """Aba com as planilhas geradas (duplo clique abre o arquivo)."""
+        aba = self.aba_planilhas
+        aba.columnconfigure(0, weight=1)
+        aba.rowconfigure(0, weight=1)
 
         colunas = ("arquivo", "detalhe")
-        self.arvore = ttk.Treeview(quadro, columns=colunas, show="headings", height=5)
+        self.arvore = ttk.Treeview(aba, columns=colunas, show="headings")
         self.arvore.heading("arquivo", text="Arquivo")
         self.arvore.heading("detalhe", text="Conteúdo / situação")
         self.arvore.column("arquivo", width=430, anchor="w")
@@ -351,21 +475,19 @@ class AplicativoGUI(tk.Tk):
         self.arvore.grid(row=0, column=0, sticky="nsew")
         self.arvore.bind("<Double-1>", self._abrir_selecionado)
 
-        rolagem = ttk.Scrollbar(quadro, orient="vertical", command=self.arvore.yview)
+        rolagem = ttk.Scrollbar(aba, orient="vertical", command=self.arvore.yview)
         rolagem.grid(row=0, column=1, sticky="ns")
         self.arvore.configure(yscrollcommand=rolagem.set)
 
-    def _criar_log(self) -> None:
-        quadro = ttk.LabelFrame(
-            self, text="Detalhes da execução", style="Titulo.TLabelframe", padding=8
-        )
-        quadro.grid(row=7, column=0, sticky="nsew", padx=12, pady=(0, 12))
-        quadro.columnconfigure(0, weight=1)
-        quadro.rowconfigure(0, weight=1)
+    def _montar_aba_log(self) -> None:
+        """Aba com o log da busca/extração."""
+        aba = self.aba_log
+        aba.columnconfigure(0, weight=1)
+        aba.rowconfigure(0, weight=1)
 
         self.txt_log = tk.Text(
-            quadro,
-            height=9,
+            aba,
+            height=8,
             wrap="word",
             font=("Consolas", 9),
             relief="solid",
@@ -379,17 +501,24 @@ class AplicativoGUI(tk.Tk):
         self.txt_log.tag_configure("erro", foreground=COR_ERRO)
         self.txt_log.tag_configure("sucesso", foreground=COR_SUCESSO)
 
-        rolagem = ttk.Scrollbar(quadro, orient="vertical", command=self.txt_log.yview)
+        rolagem = ttk.Scrollbar(aba, orient="vertical", command=self.txt_log.yview)
         rolagem.grid(row=0, column=1, sticky="ns")
         self.txt_log.configure(yscrollcommand=rolagem.set)
-
-        self.rowconfigure(7, weight=2)
 
     # ------------------------------------------------------------- utilidades
     def _aplicar_config(self) -> None:
         pasta = self._config.get("pasta")
         if isinstance(pasta, str) and pasta.strip():
             self.var_pasta.set(pasta)
+
+        # A busca guarda o texto escolhido; valores antigos/inválidos caem no
+        # padrão ("todas"/"todos").
+        atividade = self._config.get("atividade")
+        if atividade in self.cmb_atividade.cget("values"):
+            self.var_atividade.set(atividade)
+        estado = self._config.get("estado")
+        if estado in self.cmb_estado.cget("values"):
+            self.var_estado.set(estado)
 
         self.var_abrir.set(bool(self._config.get("abrir", True)))
         # O segundo plano é o padrão do programa; configurações antigas que
@@ -406,6 +535,8 @@ class AplicativoGUI(tk.Tk):
     def _salvar_config(self) -> None:
         dados = {
             "pasta": self.var_pasta.get().strip(),
+            "atividade": self.var_atividade.get(),
+            "estado": self.var_estado.get(),
             "abrir": self.var_abrir.get(),
             "segundo_plano": self.var_segundo_plano.get(),
             "debug": self.var_debug.get(),
@@ -425,6 +556,37 @@ class AplicativoGUI(tk.Tk):
         except (TypeError, ValueError):
             return 45
         return min(max(valor, 15), 300)
+
+    def _atividade_escolhida(self) -> str | None:
+        """Id da atividade selecionada; ``None`` quando for "todas"."""
+        nome = self.var_atividade.get().strip()
+        return _ID_ATIVIDADE_POR_NOME.get(nome)
+
+    def _estado_escolhido(self) -> str | None:
+        """Id do estado selecionado; ``None`` quando for "todos"."""
+        return ESTADOS.get(self.var_estado.get().strip())
+
+    def _opcoes_execucao(self) -> dict:
+        return {
+            "headless": self.var_segundo_plano.get(),
+            "timeout": self._timeout(),
+            "debug": self.var_debug.get(),
+            "abrir": self.var_abrir.get(),
+        }
+
+    def _pasta_de_saida(self) -> Path | None:
+        """Valida/cria a pasta-base escolhida e devolve o caminho."""
+        texto = self.var_pasta.get().strip()
+        pasta = Path(texto).expanduser() if texto else pasta_saida_padrao()
+        try:
+            pasta.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            messagebox.showerror(
+                "Pasta inválida", f"Não foi possível usar a pasta:\n{pasta}\n\n{exc}"
+            )
+            return None
+        self.var_pasta.set(str(pasta))
+        return pasta
 
     def _registrar(self, texto: str, tag: str | None = None) -> None:
         self.txt_log.configure(state="normal")
@@ -508,36 +670,183 @@ class AplicativoGUI(tk.Tk):
             )
             return
 
-        texto_pasta = self.var_pasta.get().strip()
-        pasta = Path(texto_pasta).expanduser() if texto_pasta else pasta_saida_padrao()
+        self._extrair_urls(urls)
+
+    def _iniciar_busca(self) -> None:
+        """Consulta os editais no site conforme atividade/estado escolhidos."""
+        if self._em_execucao:
+            return
+
+        atividade = self._atividade_escolhida()
+        estado = self._estado_escolhido()
+        if atividade is None and estado is None and not messagebox.askyesno(
+            "BLL Compras",
+            "Buscar em todas as atividades e em todos os estados?\n\n"
+            "São centenas de combinações e a consulta pode levar vários "
+            "minutos. Para ir mais rápido, escolha uma atividade ou um estado.",
+        ):
+            return
+
+        pasta = self._pasta_de_saida()
+        if pasta is None:
+            return
+
+        self._salvar_config()
+        self._cancelar.clear()
+        self._configurar_log(pasta, self.var_debug.get())
+        self._definir_execucao(True)
+        self.progresso.configure(maximum=1, value=0)
+        self.lbl_status.configure(text="Consultando os editais no site…")
+        self._registrar("")
+        self._registrar(
+            f"Busca: {self.var_atividade.get()} / {self.var_estado.get()}"
+        )
+
+        self._thread = threading.Thread(
+            target=self._executar_busca,
+            args=(atividade, estado, self._opcoes_execucao()),
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _executar_busca(
+        self, atividade: str | None, estado: str | None, opcoes: dict
+    ) -> None:
+        """Roda a busca fora da thread da interface."""
         try:
-            pasta.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            messagebox.showerror(
-                "Pasta inválida", f"Não foi possível usar a pasta:\n{pasta}\n\n{exc}"
+            editais = buscar_editais(
+                atividade,
+                estado,
+                headless=opcoes["headless"],
+                timeout=opcoes["timeout"],
+                cancelado=self._cancelar,
+                ao_progresso=lambda feito, total: self._fila.put(
+                    ("progresso_busca", (feito, total))
+                ),
+            )
+        except BaseException as exc:  # noqa: BLE001
+            logger.exception("Falha na busca de editais.")
+            self._fila.put(("busca_falhou", str(exc)))
+        else:
+            self._fila.put(("editais", editais))
+
+    def _mostrar_editais(self, editais: list[Edital]) -> None:
+        """Preenche a aba de resultados com os editais encontrados."""
+        self._definir_execucao(False)
+        self._editais = list(editais)
+
+        for item in self.tree_editais.get_children():
+            self.tree_editais.delete(item)
+        for indice, edital in enumerate(self._editais):
+            self.tree_editais.insert(
+                "",
+                "end",
+                iid=str(indice),
+                values=(
+                    edital.promotor,
+                    edital.numero,
+                    edital.modalidade,
+                    edital.lotes,
+                    edital.disputa_texto,
+                    edital.objeto,
+                ),
+            )
+
+        self.abas.tab(self.aba_busca, text=f"Buscar editais ({len(self._editais)})")
+        self.abas.select(self.aba_busca)
+        self.progresso.configure(value=self.progresso.cget("maximum"))
+
+        if self._editais:
+            self.lbl_status.configure(
+                text=f"{len(self._editais)} edital(is) encontrado(s)."
+            )
+            self.lbl_editais.configure(
+                text=(
+                    f"{len(self._editais)} edital(is). Selecione (Ctrl/Shift) e "
+                    "clique em 'Extrair selecionados'."
+                )
+            )
+            self._registrar(
+                f"{len(self._editais)} edital(is) encontrado(s).", "sucesso"
+            )
+        else:
+            self.lbl_status.configure(text="Nenhum edital encontrado.")
+            self.lbl_editais.configure(text="Nenhum edital encontrado nesta busca.")
+            self._registrar("Nenhum edital encontrado nesta busca.", "aviso")
+            messagebox.showinfo(
+                "BLL Compras",
+                "Nenhum edital encontrado para esta atividade e estado.\n\n"
+                "Tente outra combinação ou escolha 'Todas as atividades'.",
+            )
+
+    def _selecionar_todos_editais(self) -> None:
+        self.tree_editais.selection_set(self.tree_editais.get_children())
+
+    def _limpar_selecao_editais(self) -> None:
+        self.tree_editais.selection_remove(self.tree_editais.selection())
+
+    def _extrair_selecionados(self) -> None:
+        """Extrai as planilhas dos editais marcados na aba de resultados."""
+        if self._em_execucao:
+            return
+
+        selecionados = self.tree_editais.selection()
+        if not selecionados:
+            messagebox.showwarning(
+                "BLL Compras",
+                "Selecione pelo menos um edital na lista.\n\n"
+                "Use Ctrl/Shift para vários ou o botão 'Selecionar todos'.",
             )
             return
-        self.var_pasta.set(str(pasta))
+
+        urls = [
+            self._editais[int(item)].url
+            for item in selecionados
+            if int(item) < len(self._editais)
+        ]
+        if not urls:
+            return
+
+        if len(urls) > 20 and not messagebox.askyesno(
+            "BLL Compras",
+            f"Extrair {len(urls)} processo(s)?\n\n"
+            "Cada processo abre a página e percorre todos os lotes; isso pode "
+            "levar bastante tempo.",
+        ):
+            return
+
+        self._extrair_urls(urls)
+
+    def _abrir_edital(self, _evento: object = None) -> None:
+        """Duplo clique abre a página do processo no navegador padrão."""
+        selecionado = self.tree_editais.selection()
+        if not selecionado:
+            return
+        try:
+            webbrowser.open(self._editais[int(selecionado[0])].url)
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showwarning(
+                "BLL Compras", f"Não foi possível abrir o link.\n\n{exc}"
+            )
+
+    def _extrair_urls(self, urls: list[str]) -> None:
+        """Prepara a janela e inicia a extração das URLs informadas."""
+        pasta = self._pasta_de_saida()
+        if pasta is None:
+            return
 
         self._salvar_config()
         self._cancelar.clear()
         self._limpar_resultados()
         self._configurar_log(pasta, self.var_debug.get())
+        self.abas.tab(self.aba_planilhas, text="Planilhas geradas")
         self._definir_execucao(True)
         self.progresso.configure(maximum=len(urls), value=0)
-        self.lbl_status.configure(
-            text=f"Extraindo 0 de {len(urls)} processo(s)…"
-        )
+        self.lbl_status.configure(text=f"Extraindo 0 de {len(urls)} processo(s)…")
 
-        opcoes = {
-            "headless": self.var_segundo_plano.get(),
-            "timeout": self._timeout(),
-            "debug": self.var_debug.get(),
-            "abrir": self.var_abrir.get(),
-        }
         self._thread = threading.Thread(
             target=self._executar,
-            args=(urls, pasta, opcoes),
+            args=(urls, pasta, self._opcoes_execucao()),
             daemon=True,
         )
         self._thread.start()
@@ -588,7 +897,7 @@ class AplicativoGUI(tk.Tk):
         self._cancelar.set()
         self.btn_parar.configure(state="disabled")
         self.lbl_status.configure(
-            text="Parando… o processo atual será concluído e os demais ignorados."
+            text="Parando… a etapa atual será concluída e o restante ignorado."
         )
         self._registrar("Parada solicitada pelo usuário.", "aviso")
 
@@ -596,6 +905,16 @@ class AplicativoGUI(tk.Tk):
         self._em_execucao = executando
         self.btn_extrair.configure(state="disabled" if executando else "normal")
         self.btn_parar.configure(state="normal" if executando else "disabled")
+        self.btn_buscar.configure(state="disabled" if executando else "normal")
+        self.cmb_atividade.configure(state="disabled" if executando else "readonly")
+        self.cmb_estado.configure(state="disabled" if executando else "readonly")
+        for botao in (
+            self.btn_selecionar_todos,
+            self.btn_limpar_selecao,
+            self.btn_extrair_editais,
+        ):
+            botao.configure(state="disabled" if executando else "normal")
+
         estado = "disabled" if executando else "normal"
         self.txt_links.configure(state=estado)
         self.entry_pasta.configure(state=estado)
@@ -630,6 +949,21 @@ class AplicativoGUI(tk.Tk):
                     self.progresso.configure(maximum=total, value=feito)
                     self.lbl_status.configure(
                         text=f"Extraindo {feito} de {total} processo(s)…"
+                    )
+                elif tipo == "progresso_busca":
+                    feito, total = conteudo
+                    self.progresso.configure(maximum=total, value=feito)
+                    self.lbl_status.configure(
+                        text=f"Consultando editais: {feito} de {total} combinação(ões)…"
+                    )
+                elif tipo == "editais":
+                    self._mostrar_editais(conteudo)
+                elif tipo == "busca_falhou":
+                    self._definir_execucao(False)
+                    self.lbl_status.configure(text="A busca falhou.")
+                    messagebox.showerror(
+                        "BLL Compras",
+                        f"Não foi possível buscar os editais:\n\n{conteudo}",
                     )
                 elif tipo == "fim":
                     self._finalizar(conteudo)
@@ -686,6 +1020,10 @@ class AplicativoGUI(tk.Tk):
                 )
             )
 
+        # A aba de planilhas passa a mostrar a contagem e fica em primeiro plano.
+        self.abas.tab(self.aba_planilhas, text=f"Planilhas geradas ({len(sucessos)})")
+        self.abas.select(self.aba_planilhas)
+
         self._registrar("")
         if sucessos:
             self._registrar(
@@ -716,7 +1054,7 @@ class AplicativoGUI(tk.Tk):
     def _ao_fechar(self) -> None:
         if self._em_execucao and not messagebox.askyesno(
             "BLL Compras",
-            "A extração está em andamento.\n\nDeseja realmente sair?",
+            "Há uma execução em andamento.\n\nDeseja realmente sair?",
         ):
             return
         self._cancelar.set()

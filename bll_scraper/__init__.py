@@ -1,5 +1,6 @@
 """Pacote de extração de licitações da BLL Compras."""
 
+from .editais import Edital, buscar_editais
 from .excel import salvar_excel
 from .execucao import ler_urls_de_arquivo, normalizar_urls, processar_urls
 from .models import Item, Lote, Processo
@@ -10,6 +11,8 @@ from .scraper import BLLScraper, ScrapingError
 __all__ = [
     "BLLScraper",
     "ScrapingError",
+    "Edital",
+    "buscar_editais",
     "Item",
     "Lote",
     "Processo",
@@ -24,4 +27,4 @@ __all__ = [
     "CABECALHO_ITENS",
 ]
 
-__version__ = "2.2.0"
+__version__ = "2.3.0"
