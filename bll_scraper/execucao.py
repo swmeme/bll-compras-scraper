@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from .excel import salvar_excel
-from .models import ResultadoExecucao
+from .historico import registrar_planilha
+from .models import Processo, ResultadoExecucao
 from .nomes import pasta_do_processo, pasta_saida_padrao
 from .scraper import BLLScraper, ScrapingError
 
@@ -65,7 +66,6 @@ def processar_urls(
     headless: bool = True,
     timeout: int = 45,
     debug: bool = False,
-    abrir: bool = False,
     cancelado: threading.Event | None = None,
     fabrica_scraper: FabricaScraper = BLLScraper,
     ao_progresso: AoProgresso | None = None,
@@ -73,7 +73,9 @@ def processar_urls(
     """Extrai cada URL e gera a planilha correspondente.
 
     A ``pasta_saida`` é a pasta-base (padrão: ``saida`` ao lado do programa).
-    Para cada processo é criada uma subpasta ``MUNICÍPIO - Nº - data``.
+    Para cada processo é criada uma subpasta ``MUNICÍPIO - Nº - data``. Se o
+    processo já tinha planilha, ela é substituída (o histórico guarda o caminho
+    antigo para apagar a versão repetida quando a pasta muda de data).
 
     Um erro em um processo não interrompe os demais. O parâmetro ``cancelado``
     permite interromper o lote de URLs **entre** um processo e outro; a URL em
@@ -121,12 +123,12 @@ def processar_urls(
             logger.info("Planilha salva: %s", caminho.resolve())
             resultado.processo = processo
             resultado.arquivo = caminho
-
-            if abrir:
-                try:
-                    abrir_arquivo(caminho)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("Não foi possível abrir a planilha: %s", exc)
+            _apagar_planilha_antiga(base, processo, caminho)
+        except PermissionError:
+            resultado.erro = (
+                "A planilha está aberta no Excel. Feche o arquivo e tente de novo."
+            )
+            logger.error("%s (%s)", resultado.erro, url)
         except ScrapingError as exc:
             resultado.erro = str(exc)
             logger.error("Falha ao extrair: %s", exc)
@@ -148,3 +150,22 @@ def processar_urls(
                 logger.debug("Falha no callback de progresso.", exc_info=True)
 
     return resultados
+
+
+def _apagar_planilha_antiga(
+    base: Path, processo: Processo, caminho: Path
+) -> None:
+    """Remove a planilha anterior do processo quando a pasta de saída mudou.
+
+    O histórico guarda o último arquivo gerado; se a data da disputa mudou, a
+    subpasta do processo muda de nome e a versão antiga ficaria repetida.
+    """
+    try:
+        antigo = registrar_planilha(base, processo, caminho)
+        if antigo is None or antigo == caminho or not antigo.is_file():
+            return
+        antigo.unlink()
+        logger.info("Planilha antiga removida: %s", antigo)
+        antigo.parent.rmdir()  # só remove a pasta do processo se ficou vazia
+    except OSError:
+        logger.debug("Não foi possível remover a planilha antiga.", exc_info=True)

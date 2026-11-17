@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import math
 from datetime import datetime
 from pathlib import Path
 
@@ -14,7 +16,14 @@ from .models import Processo
 from .nomes import limpar_nome
 from .parsing import CABECALHO_GERAL, CABECALHO_ITENS
 
+logger = logging.getLogger("bll_scraper")
+
 AZUL = "1F4E78"
+
+# A coluna C da aba "Licitação" guarda o Nº PROC. ADM. (informações gerais) e a
+# descrição dos itens (bloco de itens); por isso é larga e com texto quebrado.
+_LARGURA_DESCRICAO = 50
+_LARGURA_DESCRICAO_DADOS = 80
 
 _FONTE_CABECALHO = Font(bold=True, color="FFFFFF", size=11)
 _FONTE_NEGRITO = Font(bold=True)
@@ -52,12 +61,31 @@ def _valor_int_ou_texto(valor: str) -> int | str:
     return texto
 
 
-def _caminho_disponivel(pasta: Path, nome_base: str) -> Path:
+def _altura_do_texto(texto: str, largura: float, maximo: int = 320) -> int:
+    """Altura aproximada para o texto quebrado em várias linhas.
+
+    O Excel não recalcula a altura ao abrir um arquivo gerado, então a altura é
+    estimada pela quantidade de caracteres que cabem na largura da coluna.
+    """
+    linhas = max(1, math.ceil(len(str(texto or "")) / max(largura * 1.1, 10)))
+    return min(maximo, max(16, linhas * 14))
+
+
+def _caminho_da_planilha(pasta: Path, nome_base: str) -> Path:
+    """Reaproveita o nome do processo e apaga versões repetidas da planilha.
+
+    A pasta é sempre de um único processo, então qualquer ``Licitacao_*.xlsx``
+    ali dentro é uma versão antiga (por exemplo, ``..._2.xlsx``).
+    """
     caminho = pasta / f"{nome_base}.xlsx"
-    contador = 2
-    while caminho.exists():
-        caminho = pasta / f"{nome_base}_{contador}.xlsx"
-        contador += 1
+    for antigo in pasta.glob("Licitacao_*.xlsx"):
+        if antigo.name == caminho.name:
+            continue
+        try:
+            antigo.unlink()
+            logger.info("Planilha repetida removida: %s", antigo.name)
+        except OSError as exc:
+            logger.warning("Não foi possível remover %s: %s", antigo.name, exc)
     return caminho
 
 
@@ -77,8 +105,8 @@ def _escrever_informacoes_gerais(ws: Worksheet, processo: Processo) -> None:
     larguras = {
         "A": 18,  # PROMOTOR
         "B": 16,  # Nº EDITAL
-        "C": 22,  # Nº PROC. ADM.
-        "D": 20,  # FASE
+        "C": _LARGURA_DESCRICAO,  # Nº PROC. ADM. / DESCRIÇÃO dos itens
+        "D": 20,  # FASE / UND
         "E": 18,  # FIM REC. PROPOSTA
         "F": 18,  # INICIO DISPUTA
         "G": 18,  # TIPO DE LANCE
@@ -129,6 +157,11 @@ def _escrever_itens(ws: Worksheet, processo: Processo) -> int | None:
             for coluna in range(1, 9):
                 _estilizar_celula(ws.cell(row=linha, column=coluna))
 
+            # A descrição é longa: quebra em várias linhas e ajusta a altura.
+            ws.cell(row=linha, column=3).alignment = _ALINHAMENTO_ENVOLVENDO
+            ws.row_dimensions[linha].height = _altura_do_texto(
+                item.descricao, _LARGURA_DESCRICAO
+            )
             ws.cell(row=linha, column=1).alignment = _ALINHAMENTO_CENTRO
             ws.cell(row=linha, column=2).alignment = _ALINHAMENTO_CENTRO
             ws.cell(row=linha, column=4).alignment = _ALINHAMENTO_CENTRO
@@ -199,6 +232,11 @@ def _escrever_aba_dados(wb: Workbook, processo: Processo) -> None:
             for coluna, valor in enumerate(valores, start=1):
                 celula = ws.cell(row=linha, column=coluna, value=valor)
                 _estilizar_celula(celula)
+            # Descrição com texto quebrado, como na aba principal.
+            ws.cell(row=linha, column=4).alignment = _ALINHAMENTO_ENVOLVENDO
+            ws.row_dimensions[linha].height = _altura_do_texto(
+                item.descricao, _LARGURA_DESCRICAO_DADOS
+            )
             ws.cell(row=linha, column=1).alignment = _ALINHAMENTO_CENTRO
             ws.cell(row=linha, column=3).alignment = _ALINHAMENTO_CENTRO
             ws.cell(row=linha, column=5).alignment = _ALINHAMENTO_CENTRO
@@ -207,7 +245,7 @@ def _escrever_aba_dados(wb: Workbook, processo: Processo) -> None:
             ws.cell(row=linha, column=8).number_format = 'R$ #,##0.00'
             linha += 1
 
-    larguras = [10, 45, 10, 80, 10, 12, 16, 18]
+    larguras = [10, 45, 10, _LARGURA_DESCRICAO_DADOS, 10, 12, 16, 18]
     for indice, largura in enumerate(larguras, start=1):
         ws.column_dimensions[get_column_letter(indice)].width = largura
     ws.freeze_panes = "A2"
@@ -294,6 +332,6 @@ def salvar_excel(
         data = processo.extraido_em.strftime("%Y%m%d")
         nome_base = f"Licitacao_{promotor}_{edital}_{data}"
 
-    caminho = _caminho_disponivel(pasta, nome_base)
+    caminho = _caminho_da_planilha(pasta, nome_base)
     wb.save(caminho)
     return caminho

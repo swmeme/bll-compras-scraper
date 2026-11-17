@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 from .editais import Edital, buscar_editais
 from .execucao import abrir_arquivo, normalizar_urls, processar_urls
+from .historico import registrar_busca
 from .models import ResultadoExecucao
 from .nomes import pasta_saida_padrao
 from .opcoes import ATIVIDADES, ESTADOS
@@ -28,13 +29,14 @@ from .opcoes import ATIVIDADES, ESTADOS
 logger = logging.getLogger("bll_scraper")
 
 TITULO = "BLL Compras — Extrator de Licitações"
-VERSAO = "2.3"
+VERSAO = "2.4"
 COR_PRIMARIA = "#1f4e78"
 COR_PRIMARIA_ATIVA = "#173d5e"
 COR_TEXTO_CLARO = "#dbe5f1"
 COR_AVISO = "#a15c00"
 COR_ERRO = "#b00020"
 COR_SUCESSO = "#1b6b2a"
+COR_NOVO = "#e6f4ea"
 
 TODAS_ATIVIDADES = "Todas as atividades"
 TODOS_ESTADOS = "Todos os estados"
@@ -101,6 +103,8 @@ class AplicativoGUI(tk.Tk):
         self._thread: threading.Thread | None = None
         self._em_execucao = False
         self._editais: list[Edital] = []
+        self._novos_iids: list[str] = []
+        self._pasta_atual: Path | None = None
 
         self._configurar_estilo()
         self._construir()
@@ -131,7 +135,9 @@ class AplicativoGUI(tk.Tk):
         estilo.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"))
 
     def _centralizar(self) -> None:
-        largura, altura = 1040, 800
+        # 780 de altura deixa a barra de progresso acima da barra de tarefas
+        # mesmo com o Windows em 125% de escala.
+        largura, altura = 1040, 780
         tela_l = self.winfo_screenwidth()
         tela_a = self.winfo_screenheight()
         x = max((tela_l - largura) // 2, 0)
@@ -207,10 +213,36 @@ class AplicativoGUI(tk.Tk):
         """Filtros de atividade/estado e a lista de editais encontrados."""
         aba = self.aba_busca
         aba.columnconfigure(0, weight=1)
-        aba.rowconfigure(3, weight=1)
+        aba.rowconfigure(4, weight=1)
+
+        # Aviso interno de licitações novas; só aparece depois de uma busca.
+        self.notificacao = tk.Frame(
+            aba,
+            bg=COR_NOVO,
+            highlightbackground=COR_SUCESSO,
+            highlightthickness=1,
+        )
+        self.notificacao.columnconfigure(0, weight=1)
+        self.lbl_notificacao = tk.Label(
+            self.notificacao,
+            text="",
+            bg=COR_NOVO,
+            fg=COR_SUCESSO,
+            anchor="w",
+            justify="left",
+            padx=8,
+            pady=6,
+        )
+        self.lbl_notificacao.grid(row=0, column=0, sticky="ew")
+        self.btn_novos = ttk.Button(
+            self.notificacao, text="Selecionar novas", command=self._selecionar_novos
+        )
+        self.btn_novos.grid(row=0, column=1, padx=8, pady=4)
+        self.notificacao.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        self.notificacao.grid_remove()
 
         filtros = ttk.Frame(aba)
-        filtros.grid(row=0, column=0, columnspan=2, sticky="ew")
+        filtros.grid(row=1, column=0, columnspan=2, sticky="ew")
         filtros.columnconfigure(1, weight=1)
 
         self.var_atividade = tk.StringVar(value=TODAS_ATIVIDADES)
@@ -248,10 +280,10 @@ class AplicativoGUI(tk.Tk):
                 "e pode levar alguns minutos."
             ),
             style="Dica.TLabel",
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 8))
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 8))
 
         botoes = ttk.Frame(aba)
-        botoes.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        botoes.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(0, 6))
 
         self.btn_selecionar_todos = ttk.Button(
             botoes, text="Selecionar todos", command=self._selecionar_todos_editais
@@ -275,7 +307,7 @@ class AplicativoGUI(tk.Tk):
 
         colunas = ("promotor", "numero", "modalidade", "lotes", "disputa", "objeto")
         self.tree_editais = ttk.Treeview(
-            aba, columns=colunas, show="headings", selectmode="extended"
+            aba, columns=colunas, show="headings", height=7, selectmode="extended"
         )
         # Larguras somadas cabem na janela padrão; a coluna "objeto" estica
         # para ocupar a sobra e o restante rola na horizontal.
@@ -292,15 +324,17 @@ class AplicativoGUI(tk.Tk):
             self.tree_editais.column(
                 coluna, width=largura, anchor="w", stretch=coluna == "objeto"
             )
-        self.tree_editais.grid(row=3, column=0, sticky="nsew")
+        # Processos que já apareceram em buscas anteriores ficam em vermelho.
+        self.tree_editais.tag_configure("conhecido", foreground=COR_ERRO)
+        self.tree_editais.grid(row=4, column=0, sticky="nsew")
         self.tree_editais.bind("<Double-1>", self._abrir_edital)
 
         rolagem = ttk.Scrollbar(aba, orient="vertical", command=self.tree_editais.yview)
-        rolagem.grid(row=3, column=1, sticky="ns")
+        rolagem.grid(row=4, column=1, sticky="ns")
         rolagem_h = ttk.Scrollbar(
             aba, orient="horizontal", command=self.tree_editais.xview
         )
-        rolagem_h.grid(row=4, column=0, columnspan=2, sticky="ew")
+        rolagem_h.grid(row=5, column=0, columnspan=2, sticky="ew")
         self.tree_editais.configure(
             yscrollcommand=rolagem.set, xscrollcommand=rolagem_h.set
         )
@@ -370,34 +404,26 @@ class AplicativoGUI(tk.Tk):
         )
         quadro.grid(row=3, column=0, sticky="ew", padx=12, pady=2)
 
-        self.var_abrir = tk.BooleanVar(value=True)
         self.var_segundo_plano = tk.BooleanVar(value=True)
         self.var_debug = tk.BooleanVar(value=False)
         self.var_timeout = tk.StringVar(value="45")
-
-        self.chk_abrir = ttk.Checkbutton(
-            quadro,
-            text="Abrir a planilha ao terminar",
-            variable=self.var_abrir,
-        )
-        self.chk_abrir.grid(row=0, column=0, sticky="w", padx=(0, 18))
 
         self.chk_segundo_plano = ttk.Checkbutton(
             quadro,
             text="Executar em segundo plano",
             variable=self.var_segundo_plano,
         )
-        self.chk_segundo_plano.grid(row=0, column=1, sticky="w", padx=(0, 18))
+        self.chk_segundo_plano.grid(row=0, column=0, sticky="w", padx=(0, 18))
 
         self.chk_debug = ttk.Checkbutton(
             quadro,
             text="Salvar HTMLs para diagnóstico",
             variable=self.var_debug,
         )
-        self.chk_debug.grid(row=0, column=2, sticky="w", padx=(0, 18))
+        self.chk_debug.grid(row=0, column=1, sticky="w", padx=(0, 18))
 
         tempo = ttk.Frame(quadro)
-        tempo.grid(row=0, column=3, sticky="w")
+        tempo.grid(row=0, column=2, sticky="w")
         ttk.Label(tempo, text="Tempo limite por etapa:").grid(row=0, column=0)
         self.spin_timeout = ttk.Spinbox(
             tempo,
@@ -417,7 +443,7 @@ class AplicativoGUI(tk.Tk):
                 "verificação, desmarque a opção e tente de novo."
             ),
             style="Dica.TLabel",
-        ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
     def _criar_acoes(self) -> None:
         quadro = ttk.Frame(self)
@@ -520,7 +546,6 @@ class AplicativoGUI(tk.Tk):
         if estado in self.cmb_estado.cget("values"):
             self.var_estado.set(estado)
 
-        self.var_abrir.set(bool(self._config.get("abrir", True)))
         # O segundo plano é o padrão do programa; configurações antigas que
         # guardavam "mostrar o navegador" não são reaproveitadas.
         self.var_segundo_plano.set(bool(self._config.get("segundo_plano", True)))
@@ -537,7 +562,6 @@ class AplicativoGUI(tk.Tk):
             "pasta": self.var_pasta.get().strip(),
             "atividade": self.var_atividade.get(),
             "estado": self.var_estado.get(),
-            "abrir": self.var_abrir.get(),
             "segundo_plano": self.var_segundo_plano.get(),
             "debug": self.var_debug.get(),
             "timeout": self._timeout(),
@@ -571,7 +595,6 @@ class AplicativoGUI(tk.Tk):
             "headless": self.var_segundo_plano.get(),
             "timeout": self._timeout(),
             "debug": self.var_debug.get(),
-            "abrir": self.var_abrir.get(),
         }
 
     def _pasta_de_saida(self) -> Path | None:
@@ -586,6 +609,7 @@ class AplicativoGUI(tk.Tk):
             )
             return None
         self.var_pasta.set(str(pasta))
+        self._pasta_atual = pasta
         return pasta
 
     def _registrar(self, texto: str, tag: str | None = None) -> None:
@@ -731,17 +755,26 @@ class AplicativoGUI(tk.Tk):
             self._fila.put(("editais", editais))
 
     def _mostrar_editais(self, editais: list[Edital]) -> None:
-        """Preenche a aba de resultados com os editais encontrados."""
+        """Preenche a aba de resultados marcando o que já foi visto antes."""
         self._definir_execucao(False)
         self._editais = list(editais)
 
+        pasta = self._pasta_atual or pasta_saida_padrao()
+        novos, conhecidos = registrar_busca(pasta, self._editais)
+        ids_novos = {id(edital) for edital in novos}
+
         for item in self.tree_editais.get_children():
             self.tree_editais.delete(item)
+        self._novos_iids = []
         for indice, edital in enumerate(self._editais):
+            novo = id(edital) in ids_novos
+            if novo:
+                self._novos_iids.append(str(indice))
             self.tree_editais.insert(
                 "",
                 "end",
                 iid=str(indice),
+                tags=() if novo else ("conhecido",),
                 values=(
                     edital.promotor,
                     edital.numero,
@@ -762,22 +795,50 @@ class AplicativoGUI(tk.Tk):
             )
             self.lbl_editais.configure(
                 text=(
-                    f"{len(self._editais)} edital(is). Selecione (Ctrl/Shift) e "
-                    "clique em 'Extrair selecionados'."
+                    f"{len(novos)} nova(s) e {len(conhecidos)} já vista(s). "
+                    "Selecione (Ctrl/Shift) e clique em 'Extrair selecionados'."
                 )
             )
             self._registrar(
-                f"{len(self._editais)} edital(is) encontrado(s).", "sucesso"
+                f"{len(self._editais)} edital(is): {len(novos)} nova(s), "
+                f"{len(conhecidos)} já vista(s) em buscas anteriores.",
+                "sucesso" if novos else "aviso",
             )
+            self._notificar(novos, conhecidos)
         else:
             self.lbl_status.configure(text="Nenhum edital encontrado.")
             self.lbl_editais.configure(text="Nenhum edital encontrado nesta busca.")
+            self.notificacao.grid_remove()
             self._registrar("Nenhum edital encontrado nesta busca.", "aviso")
             messagebox.showinfo(
                 "BLL Compras",
                 "Nenhum edital encontrado para esta atividade e estado.\n\n"
                 "Tente outra combinação ou escolha 'Todas as atividades'.",
             )
+
+    def _notificar(self, novos: list[Edital], conhecidos: list[Edital]) -> None:
+        """Mostra o aviso interno de licitações novas (em vermelho ficam as antigas)."""
+        if novos:
+            texto = (
+                f"{len(novos)} nova(s) licitação(ões) nesta busca — "
+                "os processos em vermelho já foram vistos antes."
+            )
+            self.lbl_notificacao.configure(text=texto, fg=COR_SUCESSO)
+            self.btn_novos.configure(state="normal")
+        else:
+            self.lbl_notificacao.configure(
+                text="Nenhuma licitação nova: todas já apareceram em buscas anteriores.",
+                fg=COR_AVISO,
+            )
+            self.btn_novos.configure(state="disabled")
+        self.notificacao.grid()
+
+    def _selecionar_novos(self) -> None:
+        """Marca só as licitações novas (ignora as que já estavam em vermelho)."""
+        if not self._novos_iids:
+            return
+        self.tree_editais.selection_set(self._novos_iids)
+        self.tree_editais.see(self._novos_iids[0])
 
     def _selecionar_todos_editais(self) -> None:
         self.tree_editais.selection_set(self.tree_editais.get_children())
@@ -881,7 +942,6 @@ class AplicativoGUI(tk.Tk):
                 headless=opcoes["headless"],
                 timeout=opcoes["timeout"],
                 debug=opcoes["debug"],
-                abrir=opcoes["abrir"],
                 cancelado=self._cancelar,
                 ao_progresso=lambda feito, total: self._fila.put(
                     ("progresso", (feito, total))
@@ -912,6 +972,7 @@ class AplicativoGUI(tk.Tk):
             self.btn_selecionar_todos,
             self.btn_limpar_selecao,
             self.btn_extrair_editais,
+            self.btn_novos,
         ):
             botao.configure(state="disabled" if executando else "normal")
 
@@ -920,7 +981,7 @@ class AplicativoGUI(tk.Tk):
         self.entry_pasta.configure(state=estado)
         self.btn_pasta.configure(state=estado)
         self.spin_timeout.configure(state=estado)
-        for caixa in (self.chk_abrir, self.chk_segundo_plano, self.chk_debug):
+        for caixa in (self.chk_segundo_plano, self.chk_debug):
             caixa.configure(state=estado)
 
     def _limpar_resultados(self) -> None:

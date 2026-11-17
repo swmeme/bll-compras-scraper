@@ -151,19 +151,22 @@ def parse_editais(html: str) -> list[Edital]:
     return editais
 
 
-def juntar_editais(editais: Iterable[Edital]) -> list[Edital]:
-    """Remove processos repetidos e ordena pela data da disputa.
+def chave_edital(edital: Edital) -> str:
+    """Identidade do processo: promotor + número.
 
     O link de cada processo (``param1``) muda a cada consulta, então o mesmo
-    edital aparece com URLs diferentes ao consultar várias atividades. Por isso
-    a chave é o promotor + número do processo, não a URL.
+    edital aparece com URLs diferentes ao consultar várias atividades. Serve
+    também para o histórico de buscas reconhecer processos já vistos.
     """
-    unicos: dict[tuple[str, str], Edital] = {}
+    numero = normalizar(edital.numero)
+    return f"{normalizar(edital.promotor)}|{numero or normalizar(edital.url)}"
+
+
+def juntar_editais(editais: Iterable[Edital]) -> list[Edital]:
+    """Remove processos repetidos e ordena pela data da disputa."""
+    unicos: dict[str, Edital] = {}
     for edital in editais:
-        promotor = normalizar(edital.promotor)
-        numero = normalizar(edital.numero)
-        chave = (promotor, numero or edital.url)
-        unicos.setdefault(chave, edital)
+        unicos.setdefault(chave_edital(edital), edital)
 
     return sorted(
         unicos.values(),
