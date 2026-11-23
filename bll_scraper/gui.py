@@ -16,7 +16,7 @@ import threading
 import tkinter as tk
 import webbrowser
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 
 from .editais import Edital, buscar_editais
 from .execucao import abrir_arquivo, normalizar_urls, processar_urls
@@ -78,14 +78,18 @@ def _carregar_config() -> dict:
         return {}
 
 
-def _habilitar_dpi() -> None:
-    """Deixa a janela nítida em monitores com escala (Windows)."""
+def _habilitar_dpi() -> float:
+    """Ativa o DPI awareness e devolve a escala do Windows (1.0 = 100%)."""
     try:
         import ctypes
 
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)  # type: ignore[attr-defined]
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)  # por monitor
+        except Exception:  # noqa: BLE001
+            ctypes.windll.user32.SetProcessDPIAware()
+        return ctypes.windll.user32.GetDpiForSystem() / 96.0
     except Exception:  # noqa: BLE001
-        pass
+        return 1.0
 
 
 def _caminho_recurso(nome: str) -> Path:
@@ -99,9 +103,11 @@ def _caminho_recurso(nome: str) -> Path:
 
 class AplicativoGUI(tk.Tk):
     def __init__(self) -> None:
+        self._escala = _habilitar_dpi()
         super().__init__()
+        self.tk.call("tk", "scaling", 96.0 * self._escala / 72.0)
         self.title(TITULO)
-        self.minsize(900, 560)
+        self.minsize(self._px(900), self._px(560))
         self._definir_icone()
         self._config = _carregar_config()
         self._fila: "queue.Queue" = queue.Queue()
@@ -172,13 +178,13 @@ class AplicativoGUI(tk.Tk):
             "TNotebook",
             background=COR_CARTAO,
             borderwidth=0,
-            tabmargins=(0, 4, 0, 0),
+            tabmargins=(0, self._px(4), 0, 0),
         )
         estilo.configure(
             "TNotebook.Tab",
             background=COR_FUNDO,
             foreground=COR_TEXTO_SUAVE,
-            padding=(12, 6),
+            padding=(self._px(12), self._px(6)),
             font=("Segoe UI", 9),
         )
         estilo.map(
@@ -195,7 +201,7 @@ class AplicativoGUI(tk.Tk):
             lightcolor=COR_PRIMARIA,
             darkcolor=COR_PRIMARIA,
             relief="flat",
-            padding=(16, 8),
+            padding=(self._px(16), self._px(8)),
             font=("Segoe UI", 9, "bold"),
         )
         estilo.map(
@@ -212,7 +218,7 @@ class AplicativoGUI(tk.Tk):
             darkcolor=COR_BORDA,
             relief="solid",
             borderwidth=1,
-            padding=(12, 6),
+            padding=(self._px(12), self._px(6)),
         )
         estilo.map(
             "Secundario.TButton",
@@ -235,7 +241,7 @@ class AplicativoGUI(tk.Tk):
             background=COR_CARTAO,
             fieldbackground=COR_CARTAO,
             foreground=COR_TEXTO,
-            rowheight=24,
+            rowheight=self._altura_linha_tabela(),
             borderwidth=0,
             font=("Segoe UI", 9),
         )
@@ -294,10 +300,19 @@ class AplicativoGUI(tk.Tk):
             darkcolor=COR_PRIMARIA,
         )
 
+    def _px(self, valor: int) -> int:
+        """Converte uma medida pensada para 100% na escala atual do Windows."""
+        return int(round(valor * self._escala))
+
+    def _altura_linha_tabela(self) -> int:
+        """Altura da linha conforme a fonte real (a escala do Windows varia)."""
+        fonte = tkfont.Font(self, family="Segoe UI", size=9)
+        return max(24, fonte.metrics("linespace") + 8)
+
     def _centralizar(self) -> None:
-        # A janela se ajusta à tela (o PC pode estar com escala de 300%).
-        largura = 1040
-        altura = min(820, self.winfo_screenheight() - 90)
+        # A janela se ajusta à tela e à escala do Windows.
+        largura = min(self._px(1040), self.winfo_screenwidth() - self._px(40))
+        altura = min(self._px(820), self.winfo_screenheight() - self._px(60))
         tela_l = self.winfo_screenwidth()
         tela_a = self.winfo_screenheight()
         x = max((tela_l - largura) // 2, 0)
@@ -318,7 +333,13 @@ class AplicativoGUI(tk.Tk):
         cabecalho = tk.Frame(
             self, bg=COR_CARTAO, highlightbackground=COR_BORDA, highlightthickness=1
         )
-        cabecalho.grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 6))
+        cabecalho.grid(
+            row=0,
+            column=0,
+            sticky="ew",
+            padx=self._px(12),
+            pady=(self._px(12), self._px(6)),
+        )
         cabecalho.columnconfigure(2, weight=1)
 
         tk.Frame(cabecalho, bg=COR_PRIMARIA, width=4).grid(
@@ -341,12 +362,24 @@ class AplicativoGUI(tk.Tk):
         cartao = tk.Frame(
             self, bg=COR_CARTAO, highlightbackground=COR_BORDA, highlightthickness=1
         )
-        cartao.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 4))
+        cartao.grid(
+            row=1,
+            column=0,
+            sticky="nsew",
+            padx=self._px(12),
+            pady=(0, self._px(4)),
+        )
         cartao.columnconfigure(0, weight=1)
         cartao.rowconfigure(0, weight=1)
 
         self.abas = ttk.Notebook(cartao)
-        self.abas.grid(row=0, column=0, sticky="nsew", padx=8, pady=(4, 8))
+        self.abas.grid(
+            row=0,
+            column=0,
+            sticky="nsew",
+            padx=self._px(8),
+            pady=(self._px(4), self._px(8)),
+        )
 
         self.aba_busca = ttk.Frame(self.abas, padding=8)
         self.aba_links = ttk.Frame(self.abas, padding=8)
@@ -494,7 +527,7 @@ class AplicativoGUI(tk.Tk):
         for coluna, (titulo, largura) in titulos.items():
             self.tree_editais.heading(coluna, text=titulo)
             self.tree_editais.column(
-                coluna, width=largura, anchor="w", stretch=coluna == "objeto"
+                coluna, width=self._px(largura), anchor="w", stretch=coluna == "objeto"
             )
         # Processos que já apareceram em buscas anteriores ficam em vermelho.
         self.tree_editais.tag_configure(
@@ -564,9 +597,14 @@ class AplicativoGUI(tk.Tk):
 
     def _criar_configuracoes(self) -> None:
         quadro = ttk.LabelFrame(
-            self, text="Pasta de saída e opções", style="Cartao.TLabelframe", padding=8
+            self,
+            text="Pasta de saída e opções",
+            style="Cartao.TLabelframe",
+            padding=self._px(8),
         )
-        quadro.grid(row=2, column=0, sticky="ew", padx=12, pady=2)
+        quadro.grid(
+            row=2, column=0, sticky="ew", padx=self._px(12), pady=self._px(2)
+        )
         quadro.columnconfigure(1, weight=1)
 
         ttk.Label(quadro, text="Pasta:").grid(row=0, column=0, sticky="w")
@@ -622,12 +660,18 @@ class AplicativoGUI(tk.Tk):
                 "verificação, desmarque a opção."
             ),
             style="Dica.TLabel",
-            wraplength=940,
+            wraplength=self._px(940),
         ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
     def _criar_acoes(self) -> None:
         quadro = tk.Frame(self, bg=COR_FUNDO)
-        quadro.grid(row=3, column=0, sticky="ew", padx=12, pady=(4, 0))
+        quadro.grid(
+            row=3,
+            column=0,
+            sticky="ew",
+            padx=self._px(12),
+            pady=(self._px(4), 0),
+        )
 
         self.btn_extrair = ttk.Button(
             quadro,
@@ -650,7 +694,13 @@ class AplicativoGUI(tk.Tk):
         rodape = tk.Frame(
             self, bg=COR_CARTAO, highlightbackground=COR_BORDA, highlightthickness=1
         )
-        rodape.grid(row=4, column=0, sticky="ew", padx=12, pady=(4, 12))
+        rodape.grid(
+            row=4,
+            column=0,
+            sticky="ew",
+            padx=self._px(12),
+            pady=(self._px(4), self._px(12)),
+        )
         rodape.columnconfigure(1, weight=1)
 
         self.lbl_status = ttk.Label(
@@ -685,8 +735,8 @@ class AplicativoGUI(tk.Tk):
         self.arvore = ttk.Treeview(aba, columns=colunas, show="headings")
         self.arvore.heading("arquivo", text="Arquivo")
         self.arvore.heading("detalhe", text="Conteúdo / situação")
-        self.arvore.column("arquivo", width=430, anchor="w")
-        self.arvore.column("detalhe", width=380, anchor="w")
+        self.arvore.column("arquivo", width=self._px(430), anchor="w")
+        self.arvore.column("detalhe", width=self._px(380), anchor="w")
         self.arvore.grid(row=0, column=0, sticky="nsew")
         self.arvore.tag_configure("zebra", background=COR_ZEBRA)
         self.arvore.bind("<Double-1>", self._abrir_selecionado)
@@ -1310,7 +1360,6 @@ class AplicativoGUI(tk.Tk):
 
 def main(autoteste: bool = False) -> int:
     """Abre a janela. ``autoteste`` só é usado na validação do executável."""
-    _habilitar_dpi()
     aplicativo = AplicativoGUI()
     if autoteste:
         aplicativo.after(800, aplicativo.destroy)
