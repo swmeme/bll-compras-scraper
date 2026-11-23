@@ -53,6 +53,18 @@ def _estilizar_celula(celula, alinhamento: Alignment = _ALINHAMENTO_TOPO) -> Non
     celula.border = _BORDA_FINA
 
 
+def _escrever_celula(ws: Worksheet, linha: int, coluna: int, valor: object):
+    """Escreve o valor garantindo que texto do site não vire fórmula.
+
+    O openpyxl interpreta texto que começa com ``=`` como fórmula. Forçando o
+    tipo ``s`` (string) o conteúdo aparece como texto, como deve ser.
+    """
+    celula = ws.cell(row=linha, column=coluna, value=valor)
+    if isinstance(valor, str):
+        celula.data_type = "s"
+    return celula
+
+
 def _valor_int_ou_texto(valor: str) -> int | str:
     """Número do item como inteiro quando possível (igual à planilha-modelo)."""
     texto = str(valor).strip()
@@ -96,7 +108,7 @@ def _escrever_informacoes_gerais(ws: Worksheet, processo: Processo) -> None:
 
     for coluna, titulo in enumerate(CABECALHO_GERAL, start=1):
         valor = processo.campos.get(titulo, "")
-        celula = ws.cell(row=2, column=coluna, value=valor)
+        celula = _escrever_celula(ws, 2, coluna, valor)
         envolver = titulo in {"OBJETO", "LINK"}
         _estilizar_celula(celula, _ALINHAMENTO_ENVOLVENDO if envolver else _ALINHAMENTO_TOPO)
         if isinstance(valor, datetime):
@@ -145,10 +157,10 @@ def _escrever_itens(ws: Worksheet, processo: Processo) -> int | None:
         primeira_linha_lote = linha
 
         for item in lote.itens:
-            ws.cell(row=linha, column=1, value=lote.numero)
-            ws.cell(row=linha, column=2, value=_valor_int_ou_texto(item.numero))
-            ws.cell(row=linha, column=3, value=item.descricao)
-            ws.cell(row=linha, column=4, value=item.unidade)
+            _escrever_celula(ws, linha, 1, lote.numero)
+            _escrever_celula(ws, linha, 2, _valor_int_ou_texto(item.numero))
+            _escrever_celula(ws, linha, 3, item.descricao)
+            _escrever_celula(ws, linha, 4, item.unidade)
             ws.cell(row=linha, column=5, value=item.quantidade)
             ws.cell(row=linha, column=6, value=None)  # MARCA: preenchimento manual
             ws.cell(row=linha, column=7, value=item.valor_unitario)
@@ -230,7 +242,7 @@ def _escrever_aba_dados(wb: Workbook, processo: Processo) -> None:
                 item.valor_total,
             ]
             for coluna, valor in enumerate(valores, start=1):
-                celula = ws.cell(row=linha, column=coluna, value=valor)
+                celula = _escrever_celula(ws, linha, coluna, valor)
                 _estilizar_celula(celula)
             # Descrição com texto quebrado, como na aba principal.
             ws.cell(row=linha, column=4).alignment = _ALINHAMENTO_ENVOLVENDO
@@ -288,7 +300,7 @@ def _escrever_aba_lotes(wb: Workbook, processo: Processo) -> None:
             len(lote.itens),
         ]
         for coluna, valor in enumerate(valores, start=1):
-            celula = ws.cell(row=linha, column=coluna, value=valor)
+            celula = _escrever_celula(ws, linha, coluna, valor)
             _estilizar_celula(celula)
         ws.cell(row=linha, column=1).alignment = _ALINHAMENTO_CENTRO
         ws.cell(row=linha, column=5).number_format = "#,##0.##"

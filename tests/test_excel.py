@@ -153,6 +153,25 @@ class TestExcel(unittest.TestCase):
         # A coluna é larga o bastante para o texto não ficar espremido.
         self.assertGreaterEqual(licitacao.column_dimensions["C"].width, 40)
 
+    def test_texto_do_site_nao_vira_formula(self) -> None:
+        processo = _processo_exemplo()
+        processo.campos["PROMOTOR"] = '=HYPERLINK("http://exemplo", "clique")'
+        processo.campos["OBJETO"] = "=1+1"
+        processo.lotes[0].itens[0].descricao = "=2+2"
+
+        caminho = salvar_excel(processo, self.pasta)
+        licitacao = load_workbook(caminho)["Licitação"]
+
+        self.assertEqual(licitacao["A2"].data_type, "s")
+        self.assertEqual(
+            licitacao["A2"].value, '=HYPERLINK("http://exemplo", "clique")'
+        )
+        self.assertEqual(licitacao["I2"].value, "=1+1")
+        self.assertEqual(licitacao["C5"].data_type, "s")
+        self.assertEqual(licitacao["C5"].value, "=2+2")
+        # As fórmulas do próprio programa continuam sendo fórmulas.
+        self.assertEqual(licitacao["H5"].data_type, "f")
+
 
 if __name__ == "__main__":
     unittest.main()

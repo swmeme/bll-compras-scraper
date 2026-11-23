@@ -78,7 +78,3 @@ class ResultadoExecucao:
     processo: Processo | None = None
     arquivo: Path | None = None
     erro: str | None = None
-
-    @property
-    def ok(self) -> bool:
-        return self.erro is None and self.processo is not None

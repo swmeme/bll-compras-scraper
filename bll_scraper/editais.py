@@ -241,11 +241,12 @@ class BuscadorEditais:
             editais.extend(encontrados)
             falhas += len(resposta.get("falhas", []))
 
+            distintos = len({chave_edital(edital) for edital in editais})
             logger.info(
                 "[%d/%d] combinações consultadas: %d edital(is) até agora.",
                 consultados,
                 len(pedidos),
-                len(juntar_editais(editais)),
+                distintos,
             )
             if ao_progresso is not None:
                 ao_progresso(consultados, len(pedidos))

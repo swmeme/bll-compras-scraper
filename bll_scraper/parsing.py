@@ -68,10 +68,8 @@ def parse_numero_br(valor: Any) -> float | None:
     Também aceita valores já numéricos e formatos com ponto decimal
     (``"76.36"``). Devolve ``None`` quando não há número.
     """
-    if valor is None:
+    if valor is None or isinstance(valor, bool):
         return None
-    if isinstance(valor, bool):
-        return float(valor)
     if isinstance(valor, (int, float)):
         return float(valor)
 
@@ -201,6 +199,13 @@ def _localizar_tabela_itens(soup: BeautifulSoup) -> Tag | None:
     return None
 
 
+def _valor_em(valores: list[str], indice: int) -> str:
+    """Valor da coluna, ou vazio quando a linha tem menos células."""
+    if 0 <= indice < len(valores):
+        return valores[indice].strip()
+    return ""
+
+
 def parse_itens(soup: BeautifulSoup) -> list[Item]:
     """Extrai todos os itens da tabela do lote."""
     tabela = _localizar_tabela_itens(soup)
@@ -229,21 +234,18 @@ def parse_itens(soup: BeautifulSoup) -> list[Item]:
 
         valores = [texto_celula(celula) for celula in celulas]
 
-        def pegar(indice: int) -> str:
-            return valores[indice].strip() if 0 <= indice < len(valores) else ""
-
-        descricao = pegar(indice_descricao)
+        descricao = _valor_em(valores, indice_descricao)
         if not descricao:
             continue
 
-        numero = pegar(indice_numero) or str(len(itens) + 1)
+        numero = _valor_em(valores, indice_numero) or str(len(itens) + 1)
         itens.append(
             Item(
                 numero=numero,
                 descricao=descricao,
-                unidade=pegar(indice_unidade),
-                quantidade=parse_numero_br(pegar(indice_quantidade)),
-                valor_unitario=parse_numero_br(pegar(indice_valor)),
+                unidade=_valor_em(valores, indice_unidade),
+                quantidade=parse_numero_br(_valor_em(valores, indice_quantidade)),
+                valor_unitario=parse_numero_br(_valor_em(valores, indice_valor)),
             )
         )
     return itens

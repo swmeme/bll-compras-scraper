@@ -102,13 +102,13 @@ def processar_urls(
         logger.info("")
         logger.info("[%d/%d] %s", indice, total, url)
         resultado = ResultadoExecucao(url=url)
-        scraper = fabrica_scraper(
-            timeout=timeout,
-            headless=headless,
-            debug_dir=pasta_debug,
-        )
-
+        scraper = None
         try:
+            scraper = fabrica_scraper(
+                timeout=timeout,
+                headless=headless,
+                debug_dir=pasta_debug,
+            )
             processo = scraper.scrape(url)
             if not processo.lotes:
                 logger.warning(
@@ -136,10 +136,11 @@ def processar_urls(
             resultado.erro = f"Erro inesperado: {exc}"
             logger.error("Erro inesperado: %s", exc, exc_info=debug)
         finally:
-            try:
-                scraper.fechar()
-            except Exception:  # noqa: BLE001
-                logger.debug("Falha ao fechar o navegador.", exc_info=True)
+            if scraper is not None:
+                try:
+                    scraper.fechar()
+                except Exception:  # noqa: BLE001
+                    logger.debug("Falha ao fechar o navegador.", exc_info=True)
 
         resultados.append(resultado)
 
@@ -163,6 +164,10 @@ def _apagar_planilha_antiga(
     try:
         antigo = registrar_planilha(base, processo, caminho)
         if antigo is None or antigo == caminho or not antigo.is_file():
+            return
+        # Só apaga planilhas geradas pelo programa, dentro da pasta de saída:
+        # o histórico é um JSON e não deve servir para apagar outros arquivos.
+        if base.resolve() not in antigo.parents or not antigo.name.startswith("Licitacao_"):
             return
         antigo.unlink()
         logger.info("Planilha antiga removida: %s", antigo)

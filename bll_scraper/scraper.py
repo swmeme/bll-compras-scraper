@@ -35,6 +35,24 @@ class ScrapingError(RuntimeError):
     """Erro esperado durante a extração (URL inválida, página não carregou...)."""
 
 
+DOMINIO_BLL = "bllcompras.com"
+
+
+def url_de_processo(url: str) -> bool:
+    """Diz se o link é de um processo da BLL Compras.
+
+    Aceita o domínio e seus subdomínios, mas não endereços parecidos como
+    ``bllcompras.com.outro-site`` ou ``outrabllcompras.com``.
+    """
+    partes = urlparse((url or "").strip())
+    host = (partes.hostname or "").lower()
+    return (
+        partes.scheme in {"http", "https"}
+        and (host == DOMINIO_BLL or host.endswith("." + DOMINIO_BLL))
+        and "Process/ProcessView" in partes.path
+    )
+
+
 def abrir_navegador(timeout: int = 45, headless: bool = True) -> webdriver.Chrome:
     """Inicia o Chrome já configurado (segundo plano por padrão).
 
@@ -158,15 +176,10 @@ class BLLScraper:
     def _validar_url(self, url: str) -> None:
         if not url or not url.strip():
             raise ScrapingError("A URL não pode estar vazia.")
-        partes = urlparse(url.strip())
-        if partes.scheme not in {"http", "https"}:
-            raise ScrapingError("A URL precisa começar com http:// ou https://.")
-        if "bllcompras.com" not in partes.netloc.lower():
-            raise ScrapingError("A URL precisa ser do domínio bllcompras.com.")
-        if "Process/ProcessView" not in partes.path:
+        if not url_de_processo(url):
             raise ScrapingError(
-                "A URL precisa ser de visualização de processo "
-                "(deve conter 'Process/ProcessView')."
+                "A URL precisa ser de um processo da BLL Compras "
+                "(http(s)://bllcompras.com com 'Process/ProcessView')."
             )
 
     def _abrir_navegador(self) -> None:
@@ -264,8 +277,9 @@ class BLLScraper:
         # não existe lista para percorrer.
         if not self._linhas_lotes():
             if self._driver.find_elements(By.ID, "ProcessBatchItems"):
-                lote = parse_painel_lote(self._html_painel())
-                self._salvar_debug("lote_unico", self._html_painel(), processo)
+                html = self._html_painel()
+                lote = parse_painel_lote(html)
+                self._salvar_debug("lote_unico", html, processo)
                 logger.info("Lote único extraído: %s item(ns).", len(lote.itens))
                 return [lote]
             return []
