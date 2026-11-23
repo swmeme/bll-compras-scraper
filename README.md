@@ -280,7 +280,10 @@ par atividade × estado. As linhas são lidas com BeautifulSoup, os processos
 repetidos são removidos (promotor + número — o `param1` do link muda a cada
 consulta) e o resultado é ordenado pela data da disputa.
 
-Para extrair cada processo:
+Para extrair cada processo, o programa tenta primeiro os endpoints do próprio
+site por HTTP (`ProcessInformation`, `ProcessBatches` e `ProcessBatchItems`),
+com os lotes consultados em paralelo — é o caminho rápido. Se o site exigir
+verificação (reCAPTCHA) ou mudar algo, cai automaticamente para o Chrome:
 
 1. Abre a página do processo no Chrome em **segundo plano** (headless), via
    Selenium — nenhuma janela do navegador aparece.
