@@ -58,21 +58,32 @@ def _pasta_modelos() -> Path:
     return base / "recursos" / "modelos"
 
 
-def _definir_texto(par, texto: str) -> None:
-    """Troca todo o texto do parágrafo, inclusive dentro de hyperlinks."""
+def _limpar_paragrafo(par):
+    """Remove runs e hyperlinks, devolvendo o formato do primeiro run."""
     formato = None
     for run in par.runs:
         if run._r.rPr is not None:
             formato = copy.deepcopy(run._r.rPr)
             break
-
     for filho in list(par._p):
         if filho.tag.endswith("}r") or filho.tag.endswith("}hyperlink"):
             par._p.remove(filho)
+    return formato
 
-    novo = par.add_run(texto)
+
+def _adicionar_run(par, texto: str, formato, negrito: bool) -> None:
+    if not texto:
+        return
+    run = par.add_run(texto)
     if formato is not None:
-        novo._r.insert(0, formato)
+        run._r.insert(0, copy.deepcopy(formato))
+    run.bold = negrito
+
+
+def _definir_texto(par, texto: str, negrito: bool = False) -> None:
+    """Troca todo o texto do parágrafo, inclusive dentro de hyperlinks."""
+    formato = _limpar_paragrafo(par)
+    _adicionar_run(par, texto, formato, negrito)
 
 
 def _celulas_unicas(tabela: Table):
@@ -86,10 +97,15 @@ def _substituir_no_documento(doc: Document, dados: dict[str, str]) -> None:
         if "{{" not in texto:
             return
 
-        def troca(match: re.Match[str]) -> str:
-            return dados.get(match.group(1), match.group(0))
-
-        _definir_texto(par, PLACEHOLDER.sub(troca, texto))
+        formato = _limpar_paragrafo(par)
+        for indice, parte in enumerate(PLACEHOLDER.split(texto)):
+            if not parte:
+                continue
+            if indice % 2 == 0:  # texto fixo
+                _adicionar_run(par, parte, formato, negrito=False)
+            else:  # campo mutável
+                valor = dados.get(parte) or "{{" + parte + "}}"
+                _adicionar_run(par, valor, formato, negrito=True)
 
     for par in doc.paragraphs:
         trocar(par)
@@ -154,7 +170,9 @@ def _contexto(
         "CIDADE": empresa.cidade,
         "UF": empresa.uf,
         "INSCRICAO_MUNICIPAL": empresa.inscricao_municipal,
-        "TELEFONES": empresa.telefones,
+        "TELEFONE_1": empresa.telefone_1,
+        "TELEFONE_2": empresa.telefone_2,
+        "TELEFONE_3": empresa.telefone_3,
         "EMAIL": empresa.email,
         "BANCO": empresa.banco,
         "AGENCIA": empresa.agencia,
@@ -216,7 +234,7 @@ def _preencher_tabela(tabela: Table, itens: list[ItemProposta]) -> None:
             _moeda(item.total),
         ]
         for celula, texto in zip(_Row(linha, tabela).cells, valores):
-            _definir_texto(celula.paragraphs[0], texto)
+            _definir_texto(celula.paragraphs[0], texto, negrito=True)
 
     tabela._tbl.remove(modelo)
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from bll_scraper.execucao import normalizar_urls, processar_urls
 from bll_scraper.models import Item, Lote, Processo
 from bll_scraper.scraper import ScrapingError
+from unittest import mock
 
 URL_1 = "https://bllcompras.com/Process/ProcessView?param1=primeiro"
 URL_2 = "https://bllcompras.com/Process/ProcessView?param1=segundo"
@@ -50,7 +51,8 @@ class ScraperFalso:
         self.fechado = False
         ScraperFalso.criados.append(self)
 
-    def scrape(self, url: str) -> Processo:
+    def scrape(self, url: str, manter_navegador: bool = False) -> Processo:
+        self.manter_navegador = manter_navegador
         if url in ScraperFalso.erros:
             raise ScraperFalso.erros[url]
         return ScraperFalso.processos[url]
@@ -63,6 +65,13 @@ class TestExecucao(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.base = Path(self._tmp.name)
+        # Os testes não acessam a rede: força o caminho pelo scraper falso.
+        self._sem_http = mock.patch(
+            "bll_scraper.execucao.extrair_http",
+            side_effect=RuntimeError("sem HTTP nos testes"),
+        )
+        self._sem_http.start()
+        self.addCleanup(self._sem_http.stop)
         ScraperFalso.processos = {
             URL_1: _processo(URL_1, "MUNICIPIO DE EXEMPLO", "PE-012/2025"),
             URL_2: _processo(URL_2, "OUTRO MUNICIPIO", "PE-099/2025"),
@@ -115,8 +124,8 @@ class TestExecucao(unittest.TestCase):
 
         processar_urls([URL_1, URL_2], self.base, fabrica_scraper=ScraperFalso)
 
-        self.assertEqual(len(ScraperFalso.criados), 2)
-        self.assertTrue(all(scraper.fechado for scraper in ScraperFalso.criados))
+        self.assertEqual(len(ScraperFalso.criados), 1)
+        self.assertTrue(ScraperFalso.criados[0].fechado)
 
     def test_cancelamento_antes_de_comecar_nao_abre_navegador(self) -> None:
         cancelado = threading.Event()

@@ -61,6 +61,15 @@ def abrir_navegador(timeout: int = 45, headless: bool = True) -> webdriver.Chrom
     que reduzem o bloqueio anti-robô do site.
     """
     opcoes = Options()
+    # Não espera imagens/fontes/analytics: o conteúdo útil vem do DOM.
+    opcoes.page_load_strategy = "eager"
+    opcoes.add_experimental_option(
+        "prefs",
+        {
+            "profile.managed_default_content_settings.images": 2,
+            "profile.default_content_setting_values.notifications": 2,
+        },
+    )
     opcoes.add_argument("--lang=pt-BR")
     opcoes.add_argument("--disable-notifications")
     opcoes.add_argument("--disable-gpu")
@@ -128,11 +137,16 @@ class BLLScraper:
         self.driver: webdriver.Chrome | None = None
 
     # ------------------------------------------------------------------ API
-    def scrape(self, url: str) -> Processo:
-        """Abre o processo, extrai as informações gerais e todos os lotes."""
+    def scrape(self, url: str, manter_navegador: bool = False) -> Processo:
+        """Abre o processo, extrai as informações gerais e todos os lotes.
+
+        ``manter_navegador`` evita fechar o Chrome ao final, para reaproveitar
+        o mesmo navegador nos próximos processos da fila.
+        """
         self._validar_url(url)
         try:
-            self._abrir_navegador()
+            if self.driver is None:
+                self._abrir_navegador()
             logger.info("Acessando a página do processo...")
             self.driver.get(url)  # type: ignore[union-attr]
             self._esperar_pagina_inicial()
@@ -161,7 +175,8 @@ class BLLScraper:
             )
             return processo
         finally:
-            self.fechar()
+            if not manter_navegador:
+                self.fechar()
 
     def fechar(self) -> None:
         if self.driver is not None:
@@ -194,7 +209,9 @@ class BLLScraper:
 
     def _esperar(self, condicao, descricao: str, timeout: int | None = None):
         try:
-            return WebDriverWait(self._driver, timeout or self.timeout).until(condicao)
+            return WebDriverWait(
+                self._driver, timeout or self.timeout, poll_frequency=0.1
+            ).until(condicao)
         except TimeoutException as exc:
             raise ScrapingError(f"Tempo esgotado aguardando {descricao}.") from exc
 
@@ -345,11 +362,11 @@ class BLLScraper:
                 return False
 
         try:
-            WebDriverWait(self._driver, self.timeout).until(condicao)
+            WebDriverWait(self._driver, self.timeout, poll_frequency=0.1).until(condicao)
         except TimeoutException as exc:
             raise ScrapingError(
                 f"O lote {numero} não carregou dentro de {self.timeout}s."
             ) from exc
 
         # Pequena folga para o navegador terminar de aplicar o HTML recebido.
-        time.sleep(0.3)
+        time.sleep(0.1)

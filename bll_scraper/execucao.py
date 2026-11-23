@@ -14,6 +14,7 @@ from typing import Callable, Iterable
 
 from .excel import salvar_excel
 from .historico import registrar_planilha
+from .http_extracao import extrair as extrair_http
 from .models import Processo, ResultadoExecucao
 from .nomes import pasta_do_processo, pasta_saida_padrao
 from .processos import salvar as salvar_processo
@@ -67,6 +68,7 @@ def processar_urls(
     headless: bool = True,
     timeout: int = 45,
     debug: bool = False,
+    usar_http: bool = True,
     cancelado: threading.Event | None = None,
     fabrica_scraper: FabricaScraper = BLLScraper,
     ao_progresso: AoProgresso | None = None,
@@ -94,69 +96,83 @@ def processar_urls(
 
     resultados: list[ResultadoExecucao] = []
     total = len(lista)
+    scraper = None
 
-    for indice, url in enumerate(lista, start=1):
-        if cancelado is not None and cancelado.is_set():
-            logger.info("Extração interrompida pelo usuário.")
-            break
+    try:
+        for indice, url in enumerate(lista, start=1):
+            if cancelado is not None and cancelado.is_set():
+                logger.info("Extração interrompida pelo usuário.")
+                break
 
-        logger.info("")
-        logger.info("[%d/%d] %s", indice, total, url)
-        resultado = ResultadoExecucao(url=url)
-        scraper = None
-        try:
-            scraper = fabrica_scraper(
-                timeout=timeout,
-                headless=headless,
-                debug_dir=pasta_debug,
-            )
-            processo = scraper.scrape(url)
-            if not processo.lotes:
-                logger.warning(
-                    "Nenhum lote foi extraído; a planilha será gerada mesmo assim."
-                )
-            elif processo.total_itens == 0:
-                logger.warning(
-                    "Nenhum item foi extraído dos lotes; confira o resultado."
-                )
-
-            caminho = salvar_excel(processo, pasta_do_processo(processo, base))
-            logger.info("Planilha salva: %s", caminho.resolve())
+            logger.info("")
+            logger.info("[%d/%d] %s", indice, total, url)
+            resultado = ResultadoExecucao(url=url)
             try:
-                salvar_processo(processo, caminho.parent)
-            except OSError:
-                logger.warning(
-                    "Não foi possível salvar os dados do processo em JSON.",
-                    exc_info=True,
-                )
-            resultado.processo = processo
-            resultado.arquivo = caminho
-            _apagar_planilha_antiga(base, processo, caminho)
-        except PermissionError:
-            resultado.erro = (
-                "A planilha está aberta no Excel. Feche o arquivo e tente de novo."
-            )
-            logger.error("%s (%s)", resultado.erro, url)
-        except ScrapingError as exc:
-            resultado.erro = str(exc)
-            logger.error("Falha ao extrair: %s", exc)
-        except Exception as exc:  # noqa: BLE001
-            resultado.erro = f"Erro inesperado: {exc}"
-            logger.error("Erro inesperado: %s", exc, exc_info=debug)
-        finally:
-            if scraper is not None:
+                processo = None
+                if usar_http:
+                    try:
+                        processo = extrair_http(url, timeout)
+                        logger.info("Dados obtidos por HTTP (sem navegador).")
+                    except Exception:  # noqa: BLE001
+                        logger.debug(
+                            "Extração por HTTP falhou; usando o navegador.",
+                            exc_info=True,
+                        )
+
+                if processo is None:
+                    if scraper is None:
+                        scraper = fabrica_scraper(
+                            timeout=timeout,
+                            headless=headless,
+                            debug_dir=pasta_debug,
+                        )
+                    processo = scraper.scrape(url, manter_navegador=True)
+                if not processo.lotes:
+                    logger.warning(
+                        "Nenhum lote foi extraído; a planilha será gerada mesmo assim."
+                    )
+                elif processo.total_itens == 0:
+                    logger.warning(
+                        "Nenhum item foi extraído dos lotes; confira o resultado."
+                    )
+
+                caminho = salvar_excel(processo, pasta_do_processo(processo, base))
+                logger.info("Planilha salva: %s", caminho.resolve())
                 try:
-                    scraper.fechar()
+                    salvar_processo(processo, caminho.parent)
+                except OSError:
+                    logger.warning(
+                        "Não foi possível salvar os dados do processo em JSON.",
+                        exc_info=True,
+                    )
+                resultado.processo = processo
+                resultado.arquivo = caminho
+                _apagar_planilha_antiga(base, processo, caminho)
+            except PermissionError:
+                resultado.erro = (
+                    "A planilha está aberta no Excel. Feche o arquivo e tente de novo."
+                )
+                logger.error("%s (%s)", resultado.erro, url)
+            except ScrapingError as exc:
+                resultado.erro = str(exc)
+                logger.error("Falha ao extrair: %s", exc)
+            except Exception as exc:  # noqa: BLE001
+                resultado.erro = f"Erro inesperado: {exc}"
+                logger.error("Erro inesperado: %s", exc, exc_info=debug)
+
+            resultados.append(resultado)
+
+            if ao_progresso is not None:
+                try:
+                    ao_progresso(indice, total)
                 except Exception:  # noqa: BLE001
-                    logger.debug("Falha ao fechar o navegador.", exc_info=True)
-
-        resultados.append(resultado)
-
-        if ao_progresso is not None:
+                    logger.debug("Falha no callback de progresso.", exc_info=True)
+    finally:
+        if scraper is not None:
             try:
-                ao_progresso(indice, total)
+                scraper.fechar()
             except Exception:  # noqa: BLE001
-                logger.debug("Falha no callback de progresso.", exc_info=True)
+                logger.debug("Falha ao fechar o navegador.", exc_info=True)
 
     return resultados
 
