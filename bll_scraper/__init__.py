@@ -27,4 +27,4 @@ __all__ = [
     "CABECALHO_ITENS",
 ]
 
-__version__ = "2.4.1"
+__version__ = "2.4.2"
