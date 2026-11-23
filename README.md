@@ -93,7 +93,7 @@ gerar_instalador.bat
 O script usa o Python do `.venv`, instala o PyInstaller dentro dele (sem mexer
 no Python global), gera `dist\BLL Compras\BLL Compras.exe`, testa o executável e
 compila o instalador em
-`dist\Instalador BLL Compras 2.4.2.exe`.
+`dist\Instalador BLL Compras 2.5.0.exe`.
 
 O executável é **onedir** (pasta com `BLL Compras.exe` e `_internal`), o que
 inicia mais rápido que um `.exe` único e facilita o instalador. O `selenium-manager`
@@ -118,7 +118,7 @@ abaixo.
 
 ### Programa instalável (`.exe`) — recomendado para uso normal
 
-1. Rode **`Instalador BLL Compras 2.4.2.exe`**.
+1. Rode **`Instalador BLL Compras 2.5.0.exe`**.
 2. O programa é instalado em `%LOCALAPPDATA%\Programs\BLL Compras` (não pede
    senha de administrador) e cria atalhos na área de trabalho e no menu Iniciar.
 3. Abra pelo atalho **BLL Compras**.
@@ -152,6 +152,26 @@ ativar nada. Para rodar os testes:
 
 O Selenium atual baixa e gerencia o ChromeDriver sozinho. Não é mais necessário
 usar `webdriver_manager`.
+
+### Gerar proposta e declarações
+
+Depois de extrair a licitação (a planilha aparece na aba **Planilhas geradas**):
+
+1. Selecione a planilha do processo e clique em **Gerar documentos…**.
+2. Marque os lotes que a empresa vai disputar (Ctrl/Shift ou **Selecionar todos**).
+3. Dê duplo clique em cada item para informar a **marca** e o **valor unitário**.
+4. Confira o total e clique em **Gerar proposta e declarações**.
+
+São criados, na pasta do processo, `Proposta_<município>_<edital>_<data>.docx` e
+`Declaracoes_....docx`, a partir dos modelos em `recursos/modelos/` (cabeçalho,
+rodapé e estilos preservados). Só os lotes marcados entram na proposta; o valor
+total e o extenso são calculados automaticamente.
+
+Os dados fixos da empresa (razão social, CNPJ, endereço, dados bancários e
+representante legal) ficam na aba **Empresa** e são salvos em
+`%APPDATA%\BLLCompras\empresa.json`. O número do edital e o do processo
+administrativo são preenchidos separadamente; quando o site informa só um
+deles, o outro usa o mesmo valor.
 
 ## Como usar
 
@@ -260,7 +280,10 @@ par atividade × estado. As linhas são lidas com BeautifulSoup, os processos
 repetidos são removidos (promotor + número — o `param1` do link muda a cada
 consulta) e o resultado é ordenado pela data da disputa.
 
-Para extrair cada processo:
+Para extrair cada processo, o programa tenta primeiro os endpoints do próprio
+site por HTTP (`ProcessInformation`, `ProcessBatches` e `ProcessBatchItems`),
+com os lotes consultados em paralelo — é o caminho rápido. Se o site exigir
+verificação (reCAPTCHA) ou mudar algo, cai automaticamente para o Chrome:
 
 1. Abre a página do processo no Chrome em **segundo plano** (headless), via
    Selenium — nenhuma janela do navegador aparece.

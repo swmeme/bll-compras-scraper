@@ -189,6 +189,26 @@ class TestInformacoesGerais(unittest.TestCase):
         self.assertEqual(dados["E-MAIL PROMOTOR"], "licitacao@exemplo.com")
         self.assertIn("ProcessView", dados["LINK"])
 
+    def test_numero_administrativo_repete_edital_quando_falta(self) -> None:
+        html = (
+            '<table><tr><td><label>Nº EDITAL</label>'
+            '<input id="Number" value="PE-077/2026" /></td></tr></table>'
+        )
+        dados = parse_info_gerais(html)
+
+        self.assertEqual(dados["Nº EDITAL"], "PE-077/2026")
+        self.assertEqual(dados["Nº PROC. ADM."], "PE-077/2026")
+
+    def test_edital_repete_numero_administrativo_quando_falta(self) -> None:
+        html = (
+            '<table><tr><td><label>Nº PROC. ADM.</label>'
+            '<input id="AdmNumber" value="2026.01.0001" /></td></tr></table>'
+        )
+        dados = parse_info_gerais(html)
+
+        self.assertEqual(dados["Nº EDITAL"], "2026.01.0001")
+        self.assertEqual(dados["Nº PROC. ADM."], "2026.01.0001")
+
 
 class TestPainelLote(unittest.TestCase):
     def test_extrai_lote_e_itens(self) -> None:

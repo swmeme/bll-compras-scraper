@@ -282,6 +282,13 @@ def parse_info_gerais(html: str, url: str = "") -> dict[str, Any]:
     dados["FONE PROMOTOR"] = normalizar_telefone(dados["FONE PROMOTOR"])
     dados["OBJETO"] = re.sub(r"\s+", " ", str(dados["OBJETO"])).strip()
     dados["LINK"] = url
+
+    # Edital e processo administrativo são campos diferentes, mas às vezes o
+    # site informa só um deles. Nesse caso, o outro repete o valor existente.
+    edital = str(dados.get("Nº EDITAL", "") or "").strip()
+    processo = str(dados.get("Nº PROC. ADM.", "") or "").strip()
+    dados["Nº EDITAL"] = edital or processo
+    dados["Nº PROC. ADM."] = processo or edital
     return dados
 
 
