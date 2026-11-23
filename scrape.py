@@ -124,11 +124,6 @@ def _criar_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
-        "--headless",
-        action="store_true",
-        help="Mantido por compatibilidade: o padrão já é rodar sem janela.",
-    )
-    parser.add_argument(
         "--timeout",
         type=int,
         default=45,

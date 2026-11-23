@@ -220,7 +220,6 @@ isso a saída padrão (`stdout`) fica só com as URLs quando não se usa
 | --- | --- |
 | `--output-dir PASTA` | Pasta-base de saída (padrão: `saida` ao lado do programa). Cada processo cria uma subpasta dentro dela. |
 | `--mostrar-navegador` | Mostra a janela do Chrome (use só se o site pedir verificação). |
-| `--headless` | Mantido por compatibilidade: o padrão já é rodar sem janela. |
 | `--timeout SEGUNDOS` | Tempo máximo por etapa (padrão: 45). |
 | `--debug` | Salva os HTMLs recebidos em `saida/debug/` e mostra logs detalhados. |
 | `--buscar` | Pesquisa os editais no site em vez de usar os links informados. |

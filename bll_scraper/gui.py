@@ -17,7 +17,6 @@ import tkinter as tk
 import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from urllib.parse import urlparse
 
 from .editais import Edital, buscar_editais
 from .execucao import abrir_arquivo, normalizar_urls, processar_urls
@@ -25,6 +24,7 @@ from .historico import registrar_busca
 from .models import ResultadoExecucao
 from .nomes import pasta_saida_padrao
 from .opcoes import ATIVIDADES, ESTADOS
+from .scraper import url_de_processo
 
 logger = logging.getLogger("bll_scraper")
 
@@ -664,15 +664,6 @@ class AplicativoGUI(tk.Tk):
             messagebox.showerror("BLL Compras", f"Não foi possível abrir o arquivo.\n\n{exc}")
 
     # -------------------------------------------------------------- execução
-    @staticmethod
-    def _url_valida(url: str) -> bool:
-        partes = urlparse(url)
-        return (
-            partes.scheme in {"http", "https"}
-            and "bllcompras.com" in partes.netloc.lower()
-            and "ProcessView" in partes.path
-        )
-
     def _iniciar(self) -> None:
         if self._em_execucao:
             return
@@ -684,7 +675,7 @@ class AplicativoGUI(tk.Tk):
             )
             return
 
-        invalidas = [url for url in urls if not self._url_valida(url)]
+        invalidas = [url for url in urls if not url_de_processo(url)]
         if invalidas:
             lista = "\n".join(f"• {url}" for url in invalidas[:5])
             messagebox.showerror(
@@ -748,7 +739,7 @@ class AplicativoGUI(tk.Tk):
                     ("progresso_busca", (feito, total))
                 ),
             )
-        except BaseException as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             logger.exception("Falha na busca de editais.")
             self._fila.put(("busca_falhou", str(exc)))
         else:
@@ -947,7 +938,7 @@ class AplicativoGUI(tk.Tk):
                     ("progresso", (feito, total))
                 ),
             )
-        except BaseException as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             logger.exception("Falha inesperada na extração.")
             self._fila.put(("fatal", str(exc)))
         else:

@@ -19,8 +19,8 @@ def _avisar(erro: Exception) -> None:
     mensagem = (
         "Não foi possível abrir a interface do BLL Compras.\n\n"
         f"Detalhe: {erro}\n\n"
-        "Instale as dependências com:\n"
-        "    pip install -r requirements.txt"
+        "Rode o setup.bat na pasta do projeto\n"
+        "(ou instale as dependências com: pip install -r requirements.txt)."
     )
     try:
         import tkinter as tk
