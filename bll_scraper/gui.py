@@ -16,7 +16,7 @@ import threading
 import tkinter as tk
 import webbrowser
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 
 from .editais import Edital, buscar_editais
 from .execucao import abrir_arquivo, normalizar_urls, processar_urls
@@ -30,13 +30,19 @@ logger = logging.getLogger("bll_scraper")
 
 TITULO = "BLL Compras — Extrator de Licitações"
 VERSAO = "2.4.1"
+COR_FUNDO = "#eef2f6"
+COR_CARTAO = "#ffffff"
+COR_BORDA = "#d9dee5"
+COR_TEXTO = "#1f2933"
+COR_TEXTO_SUAVE = "#5b6b7c"
 COR_PRIMARIA = "#1f4e78"
 COR_PRIMARIA_ATIVA = "#173d5e"
-COR_TEXTO_CLARO = "#dbe5f1"
 COR_AVISO = "#a15c00"
 COR_ERRO = "#b00020"
 COR_SUCESSO = "#1b6b2a"
-COR_NOVO = "#e6f4ea"
+COR_NOVO = "#eaf5ee"
+COR_ZEBRA = "#f7f9fb"
+COR_LINHA_CONHECIDA = "#fdf1f1"
 
 TODAS_ATIVIDADES = "Todas as atividades"
 TODOS_ESTADOS = "Todos os estados"
@@ -72,14 +78,18 @@ def _carregar_config() -> dict:
         return {}
 
 
-def _habilitar_dpi() -> None:
-    """Deixa a janela nítida em monitores com escala (Windows)."""
+def _habilitar_dpi() -> float:
+    """Ativa o DPI awareness e devolve a escala do Windows (1.0 = 100%)."""
     try:
         import ctypes
 
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)  # type: ignore[attr-defined]
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)  # por monitor
+        except Exception:  # noqa: BLE001
+            ctypes.windll.user32.SetProcessDPIAware()
+        return ctypes.windll.user32.GetDpiForSystem() / 96.0
     except Exception:  # noqa: BLE001
-        pass
+        return 1.0
 
 
 def _caminho_recurso(nome: str) -> Path:
@@ -93,9 +103,11 @@ def _caminho_recurso(nome: str) -> Path:
 
 class AplicativoGUI(tk.Tk):
     def __init__(self) -> None:
+        self._escala = _habilitar_dpi()
         super().__init__()
+        self.tk.call("tk", "scaling", 96.0 * self._escala / 72.0)
         self.title(TITULO)
-        self.minsize(900, 700)
+        self.minsize(self._px(900), self._px(560))
         self._definir_icone()
         self._config = _carregar_config()
         self._fila: "queue.Queue" = queue.Queue()
@@ -122,22 +134,185 @@ class AplicativoGUI(tk.Tk):
 
     def _configurar_estilo(self) -> None:
         estilo = ttk.Style(self)
-        if "vista" in estilo.theme_names():
-            estilo.theme_use("vista")
-        estilo.configure("TLabel", font=("Segoe UI", 9))
-        estilo.configure("TButton", font=("Segoe UI", 9), padding=(10, 4))
-        estilo.configure("TCheckbutton", font=("Segoe UI", 9))
-        estilo.configure("Dica.TLabel", foreground="#5b6b7c", font=("Segoe UI", 8))
+        if "clam" in estilo.theme_names():
+            estilo.theme_use("clam")
+        self.configure(bg=COR_FUNDO)
+
+        estilo.configure("TFrame", background=COR_CARTAO)
         estilo.configure(
-            "Titulo.TLabelframe.Label", font=("Segoe UI", 9, "bold")
+            "TLabel", background=COR_CARTAO, foreground=COR_TEXTO, font=("Segoe UI", 9)
         )
-        estilo.configure("Treeview", font=("Segoe UI", 9), rowheight=22)
-        estilo.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"))
+        estilo.configure("Dica.TLabel", foreground=COR_TEXTO_SUAVE, font=("Segoe UI", 8))
+        estilo.configure(
+            "Titulo.TLabel",
+            font=("Segoe UI", 15, "bold"),
+            foreground="#12283d",
+        )
+        estilo.configure(
+            "Subtitulo.TLabel", font=("Segoe UI", 9), foreground=COR_TEXTO_SUAVE
+        )
+        estilo.configure(
+            "Versao.TLabel", font=("Segoe UI", 8), foreground=COR_TEXTO_SUAVE
+        )
+        estilo.configure(
+            "Status.TLabel", font=("Segoe UI", 9), foreground=COR_TEXTO
+        )
+
+        estilo.configure(
+            "Cartao.TLabelframe",
+            background=COR_CARTAO,
+            bordercolor=COR_BORDA,
+            lightcolor=COR_BORDA,
+            darkcolor=COR_BORDA,
+            relief="solid",
+            borderwidth=1,
+        )
+        estilo.configure(
+            "Cartao.TLabelframe.Label",
+            background=COR_CARTAO,
+            foreground=COR_TEXTO,
+            font=("Segoe UI", 9, "bold"),
+        )
+
+        estilo.configure(
+            "TNotebook",
+            background=COR_CARTAO,
+            borderwidth=0,
+            tabmargins=(0, self._px(4), 0, 0),
+        )
+        estilo.configure(
+            "TNotebook.Tab",
+            background=COR_FUNDO,
+            foreground=COR_TEXTO_SUAVE,
+            padding=(self._px(12), self._px(6)),
+            font=("Segoe UI", 9),
+        )
+        estilo.map(
+            "TNotebook.Tab",
+            background=[("selected", COR_CARTAO)],
+            foreground=[("selected", COR_PRIMARIA)],
+        )
+
+        estilo.configure(
+            "Primario.TButton",
+            background=COR_PRIMARIA,
+            foreground="white",
+            bordercolor=COR_PRIMARIA,
+            lightcolor=COR_PRIMARIA,
+            darkcolor=COR_PRIMARIA,
+            relief="flat",
+            padding=(self._px(16), self._px(8)),
+            font=("Segoe UI", 9, "bold"),
+        )
+        estilo.map(
+            "Primario.TButton",
+            background=[("active", COR_PRIMARIA_ATIVA), ("disabled", "#a9b5c2")],
+            foreground=[("disabled", "#f2f5f8")],
+        )
+        estilo.configure(
+            "Secundario.TButton",
+            background=COR_CARTAO,
+            foreground=COR_TEXTO,
+            bordercolor=COR_BORDA,
+            lightcolor=COR_BORDA,
+            darkcolor=COR_BORDA,
+            relief="solid",
+            borderwidth=1,
+            padding=(self._px(12), self._px(6)),
+        )
+        estilo.map(
+            "Secundario.TButton",
+            background=[("active", "#f1f5f9"), ("disabled", "#f6f8fa")],
+            foreground=[("disabled", "#9aa4b2")],
+        )
+        estilo.configure(
+            "Link.TButton",
+            background=COR_CARTAO,
+            foreground=COR_PRIMARIA,
+            borderwidth=0,
+            relief="flat",
+            padding=(6, 2),
+            font=("Segoe UI", 9),
+        )
+        estilo.map("Link.TButton", background=[("active", "#eef4fa")])
+
+        estilo.configure(
+            "Treeview",
+            background=COR_CARTAO,
+            fieldbackground=COR_CARTAO,
+            foreground=COR_TEXTO,
+            rowheight=self._altura_linha_tabela(),
+            borderwidth=0,
+            font=("Segoe UI", 9),
+        )
+        estilo.configure(
+            "Treeview.Heading",
+            background="#f4f7fa",
+            foreground=COR_TEXTO_SUAVE,
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            borderwidth=0,
+            padding=(6, 6),
+        )
+        estilo.map("Treeview.Heading", background=[("active", "#e9eef4")])
+        estilo.map(
+            "Treeview",
+            background=[("selected", "#dce9f7")],
+            foreground=[("selected", COR_TEXTO)],
+        )
+
+        estilo.configure(
+            "TEntry",
+            fieldbackground=COR_CARTAO,
+            bordercolor=COR_BORDA,
+            lightcolor=COR_BORDA,
+            darkcolor=COR_BORDA,
+            padding=4,
+        )
+        estilo.configure(
+            "TCombobox",
+            fieldbackground=COR_CARTAO,
+            background=COR_CARTAO,
+            bordercolor=COR_BORDA,
+            arrowcolor=COR_TEXTO_SUAVE,
+            padding=4,
+        )
+        estilo.map(
+            "TCombobox",
+            fieldbackground=[("readonly", COR_CARTAO)],
+            bordercolor=[("focus", COR_PRIMARIA)],
+        )
+        estilo.configure(
+            "TSpinbox",
+            fieldbackground=COR_CARTAO,
+            bordercolor=COR_BORDA,
+            arrowcolor=COR_TEXTO_SUAVE,
+            padding=4,
+        )
+        estilo.configure("TCheckbutton", background=COR_CARTAO, font=("Segoe UI", 9))
+        estilo.map("TCheckbutton", background=[("active", COR_CARTAO)])
+        estilo.configure(
+            "Barra.Horizontal.TProgressbar",
+            troughcolor="#e6ebf1",
+            background=COR_PRIMARIA,
+            bordercolor="#e6ebf1",
+            lightcolor=COR_PRIMARIA,
+            darkcolor=COR_PRIMARIA,
+        )
+
+    def _px(self, valor: int) -> int:
+        """Converte uma medida pensada para 100% na escala atual do Windows."""
+        return int(round(valor * self._escala))
+
+    def _altura_linha_tabela(self) -> int:
+        """Altura da linha conforme a fonte real (a escala do Windows varia)."""
+        fonte = tkfont.Font(self, family="Segoe UI", size=9)
+        return max(24, fonte.metrics("linespace") + 8)
 
     def _centralizar(self) -> None:
-        # 780 de altura deixa a barra de progresso acima da barra de tarefas
-        # mesmo com o Windows em 125% de escala.
-        largura, altura = 1040, 780
+        # A janela se ajusta à tela e à escala do Windows.
+        largura = min(self._px(1040), self.winfo_screenwidth() - self._px(40))
+        altura = min(self._px(820), self.winfo_screenheight() - self._px(60))
         tela_l = self.winfo_screenwidth()
         tela_a = self.winfo_screenheight()
         x = max((tela_l - largura) // 2, 0)
@@ -150,46 +325,61 @@ class AplicativoGUI(tk.Tk):
 
         self._criar_cabecalho()
         self._criar_abas()
-        self._criar_pasta()
-        self._criar_opcoes()
+        self._criar_configuracoes()
         self._criar_acoes()
         self._criar_progresso()
 
     def _criar_cabecalho(self) -> None:
-        cabecalho = tk.Frame(self, bg=COR_PRIMARIA)
-        cabecalho.grid(row=0, column=0, sticky="ew")
-        cabecalho.columnconfigure(0, weight=1)
+        cabecalho = tk.Frame(
+            self, bg=COR_CARTAO, highlightbackground=COR_BORDA, highlightthickness=1
+        )
+        cabecalho.grid(
+            row=0,
+            column=0,
+            sticky="ew",
+            padx=self._px(12),
+            pady=(self._px(12), self._px(6)),
+        )
+        cabecalho.columnconfigure(2, weight=1)
 
-        tk.Label(
-            cabecalho,
-            text="BLL Compras",
-            bg=COR_PRIMARIA,
-            fg="white",
-            font=("Segoe UI", 16, "bold"),
-            anchor="w",
-        ).grid(row=0, column=0, sticky="w", padx=18, pady=(12, 0))
-
-        tk.Label(
+        tk.Frame(cabecalho, bg=COR_PRIMARIA, width=4).grid(
+            row=0, column=0, sticky="ns", padx=(12, 10), pady=8
+        )
+        ttk.Label(cabecalho, text="BLL Compras", style="Titulo.TLabel").grid(
+            row=0, column=1, sticky="w", pady=8
+        )
+        ttk.Label(
             cabecalho,
             text="Extrator de licitações → planilha Excel",
-            bg=COR_PRIMARIA,
-            fg=COR_TEXTO_CLARO,
-            font=("Segoe UI", 9),
-            anchor="w",
-        ).grid(row=1, column=0, sticky="w", padx=18, pady=(0, 12))
-
-        tk.Label(
-            cabecalho,
-            text=f"v{VERSAO}",
-            bg=COR_PRIMARIA,
-            fg=COR_TEXTO_CLARO,
-            font=("Segoe UI", 8),
-        ).grid(row=0, column=1, rowspan=2, sticky="e", padx=18)
+            style="Subtitulo.TLabel",
+        ).grid(row=0, column=2, sticky="w", padx=(12, 0))
+        ttk.Label(cabecalho, text=f"v{VERSAO}", style="Versao.TLabel").grid(
+            row=0, column=3, sticky="e", padx=14
+        )
 
     def _criar_abas(self) -> None:
         """Abas principais: busca, links manuais, planilhas e detalhes."""
-        self.abas = ttk.Notebook(self)
-        self.abas.grid(row=1, column=0, sticky="nsew", padx=12, pady=(8, 4))
+        cartao = tk.Frame(
+            self, bg=COR_CARTAO, highlightbackground=COR_BORDA, highlightthickness=1
+        )
+        cartao.grid(
+            row=1,
+            column=0,
+            sticky="nsew",
+            padx=self._px(12),
+            pady=(0, self._px(4)),
+        )
+        cartao.columnconfigure(0, weight=1)
+        cartao.rowconfigure(0, weight=1)
+
+        self.abas = ttk.Notebook(cartao)
+        self.abas.grid(
+            row=0,
+            column=0,
+            sticky="nsew",
+            padx=self._px(8),
+            pady=(self._px(4), self._px(8)),
+        )
 
         self.aba_busca = ttk.Frame(self.abas, padding=8)
         self.aba_links = ttk.Frame(self.abas, padding=8)
@@ -235,7 +425,10 @@ class AplicativoGUI(tk.Tk):
         )
         self.lbl_notificacao.grid(row=0, column=0, sticky="ew")
         self.btn_novos = ttk.Button(
-            self.notificacao, text="Selecionar novas", command=self._selecionar_novos
+            self.notificacao,
+            text="Selecionar novas",
+            style="Secundario.TButton",
+            command=self._selecionar_novos,
         )
         self.btn_novos.grid(row=0, column=1, padx=8, pady=4)
         self.notificacao.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
@@ -262,13 +455,16 @@ class AplicativoGUI(tk.Tk):
             filtros,
             textvariable=self.var_estado,
             state="readonly",
-            width=5,
+            width=16,
             values=[TODOS_ESTADOS, *ESTADOS],
         )
         self.cmb_estado.grid(row=0, column=3, sticky="w", padx=6)
 
         self.btn_buscar = ttk.Button(
-            filtros, text="Buscar editais", command=self._iniciar_busca
+            filtros,
+            text="Buscar editais",
+            style="Primario.TButton",
+            command=self._iniciar_busca,
         )
         self.btn_buscar.grid(row=0, column=4, padx=(10, 0))
 
@@ -286,17 +482,26 @@ class AplicativoGUI(tk.Tk):
         botoes.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(0, 6))
 
         self.btn_selecionar_todos = ttk.Button(
-            botoes, text="Selecionar todos", command=self._selecionar_todos_editais
+            botoes,
+            text="Selecionar todos",
+            style="Secundario.TButton",
+            command=self._selecionar_todos_editais,
         )
         self.btn_selecionar_todos.pack(side="left")
 
         self.btn_limpar_selecao = ttk.Button(
-            botoes, text="Limpar seleção", command=self._limpar_selecao_editais
+            botoes,
+            text="Limpar seleção",
+            style="Secundario.TButton",
+            command=self._limpar_selecao_editais,
         )
         self.btn_limpar_selecao.pack(side="left", padx=(6, 0))
 
         self.btn_extrair_editais = ttk.Button(
-            botoes, text="Extrair selecionados", command=self._extrair_selecionados
+            botoes,
+            text="Extrair selecionados",
+            style="Primario.TButton",
+            command=self._extrair_selecionados,
         )
         self.btn_extrair_editais.pack(side="left", padx=(6, 0))
 
@@ -322,10 +527,13 @@ class AplicativoGUI(tk.Tk):
         for coluna, (titulo, largura) in titulos.items():
             self.tree_editais.heading(coluna, text=titulo)
             self.tree_editais.column(
-                coluna, width=largura, anchor="w", stretch=coluna == "objeto"
+                coluna, width=self._px(largura), anchor="w", stretch=coluna == "objeto"
             )
         # Processos que já apareceram em buscas anteriores ficam em vermelho.
-        self.tree_editais.tag_configure("conhecido", foreground=COR_ERRO)
+        self.tree_editais.tag_configure(
+            "conhecido", foreground=COR_ERRO, background=COR_LINHA_CONHECIDA
+        )
+        self.tree_editais.tag_configure("zebra", background=COR_ZEBRA)
         self.tree_editais.grid(row=4, column=0, sticky="nsew")
         self.tree_editais.bind("<Double-1>", self._abrir_edital)
 
@@ -353,22 +561,33 @@ class AplicativoGUI(tk.Tk):
             text="Cole um link por linha (Process/ProcessView).",
             style="Dica.TLabel",
         ).grid(row=0, column=0, sticky="w")
-        ttk.Button(topo, text="Colar", command=self._colar_links).grid(
-            row=0, column=1, padx=(6, 0)
-        )
-        ttk.Button(topo, text="Limpar", command=self._limpar_links).grid(
-            row=0, column=2, padx=(6, 0)
-        )
+        ttk.Button(
+            topo,
+            text="Colar",
+            style="Secundario.TButton",
+            command=self._colar_links,
+        ).grid(row=0, column=1, padx=(6, 0))
+        ttk.Button(
+            topo,
+            text="Limpar",
+            style="Secundario.TButton",
+            command=self._limpar_links,
+        ).grid(row=0, column=2, padx=(6, 0))
 
         self.txt_links = tk.Text(
             aba,
             height=8,
             wrap="word",
             font=("Consolas", 10),
+            bg=COR_CARTAO,
+            fg=COR_TEXTO,
+            insertbackground=COR_TEXTO,
             relief="solid",
             borderwidth=1,
             highlightthickness=0,
             undo=True,
+            padx=8,
+            pady=6,
         )
         self.txt_links.grid(row=1, column=0, sticky="nsew")
 
@@ -376,115 +595,135 @@ class AplicativoGUI(tk.Tk):
         rolagem.grid(row=1, column=1, sticky="ns")
         self.txt_links.configure(yscrollcommand=rolagem.set)
 
-    def _criar_pasta(self) -> None:
+    def _criar_configuracoes(self) -> None:
         quadro = ttk.LabelFrame(
-            self, text="Onde salvar as planilhas", style="Titulo.TLabelframe", padding=8
+            self,
+            text="Pasta de saída e opções",
+            style="Cartao.TLabelframe",
+            padding=self._px(8),
         )
-        quadro.grid(row=2, column=0, sticky="ew", padx=12, pady=2)
-        quadro.columnconfigure(0, weight=1)
+        quadro.grid(
+            row=2, column=0, sticky="ew", padx=self._px(12), pady=self._px(2)
+        )
+        quadro.columnconfigure(1, weight=1)
 
+        ttk.Label(quadro, text="Pasta:").grid(row=0, column=0, sticky="w")
         self.var_pasta = tk.StringVar(value=str(pasta_saida_padrao()))
         self.entry_pasta = ttk.Entry(quadro, textvariable=self.var_pasta)
-        self.entry_pasta.grid(row=0, column=0, sticky="ew")
-        self.btn_pasta = ttk.Button(quadro, text="Escolher…", command=self._escolher_pasta)
-        self.btn_pasta.grid(row=0, column=1, padx=(6, 0))
-
-        ttk.Label(
+        self.entry_pasta.grid(row=0, column=1, sticky="ew", padx=(6, 8))
+        self.btn_pasta = ttk.Button(
             quadro,
-            text=(
-                "Será criada uma subpasta por processo, "
-                "ex.: MUNICÍPIO - Nº DO PROCESSO - AAAA-MM-DD"
-            ),
-            style="Dica.TLabel",
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
-
-    def _criar_opcoes(self) -> None:
-        quadro = ttk.LabelFrame(
-            self, text="Opções", style="Titulo.TLabelframe", padding=8
+            text="Escolher…",
+            style="Secundario.TButton",
+            command=self._escolher_pasta,
         )
-        quadro.grid(row=3, column=0, sticky="ew", padx=12, pady=2)
+        self.btn_pasta.grid(row=0, column=2)
 
         self.var_segundo_plano = tk.BooleanVar(value=True)
         self.var_debug = tk.BooleanVar(value=False)
         self.var_timeout = tk.StringVar(value="45")
 
+        opcoes = ttk.Frame(quadro)
+        opcoes.grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
         self.chk_segundo_plano = ttk.Checkbutton(
-            quadro,
+            opcoes,
             text="Executar em segundo plano",
             variable=self.var_segundo_plano,
         )
-        self.chk_segundo_plano.grid(row=0, column=0, sticky="w", padx=(0, 18))
+        self.chk_segundo_plano.pack(side="left")
 
         self.chk_debug = ttk.Checkbutton(
-            quadro,
+            opcoes,
             text="Salvar HTMLs para diagnóstico",
             variable=self.var_debug,
         )
-        self.chk_debug.grid(row=0, column=1, sticky="w", padx=(0, 18))
+        self.chk_debug.pack(side="left", padx=(18, 0))
 
-        tempo = ttk.Frame(quadro)
-        tempo.grid(row=0, column=2, sticky="w")
-        ttk.Label(tempo, text="Tempo limite por etapa:").grid(row=0, column=0)
+        ttk.Label(opcoes, text="Tempo limite:").pack(side="left", padx=(18, 4))
         self.spin_timeout = ttk.Spinbox(
-            tempo,
+            opcoes,
             from_=15,
             to=300,
             increment=5,
             width=5,
             textvariable=self.var_timeout,
         )
-        self.spin_timeout.grid(row=0, column=1, padx=(6, 4))
-        ttk.Label(tempo, text="s").grid(row=0, column=2)
+        self.spin_timeout.pack(side="left")
+        ttk.Label(opcoes, text="s").pack(side="left", padx=(4, 0))
 
         ttk.Label(
             quadro,
             text=(
-                "Em segundo plano o Chrome não aparece. Se o site pedir "
-                "verificação, desmarque a opção e tente de novo."
+                "Uma subpasta por processo (MUNICÍPIO - Nº - AAAA-MM-DD). "
+                "Em segundo plano o Chrome não aparece; se o site pedir "
+                "verificação, desmarque a opção."
             ),
             style="Dica.TLabel",
-        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
+            wraplength=self._px(940),
+        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
     def _criar_acoes(self) -> None:
-        quadro = ttk.Frame(self)
-        quadro.grid(row=4, column=0, sticky="ew", padx=12, pady=(4, 0))
+        quadro = tk.Frame(self, bg=COR_FUNDO)
+        quadro.grid(
+            row=3,
+            column=0,
+            sticky="ew",
+            padx=self._px(12),
+            pady=(self._px(4), 0),
+        )
 
-        self.btn_extrair = tk.Button(
+        self.btn_extrair = ttk.Button(
             quadro,
             text="Extrair links colados",
+            style="Primario.TButton",
             command=self._iniciar,
-            bg=COR_PRIMARIA,
-            fg="white",
-            activebackground=COR_PRIMARIA_ATIVA,
-            activeforeground="white",
-            font=("Segoe UI", 10, "bold"),
-            relief="flat",
-            cursor="hand2",
-            padx=18,
-            pady=7,
         )
         self.btn_extrair.pack(side="left")
 
         self.btn_parar = ttk.Button(
-            quadro, text="Parar", command=self._parar, state="disabled"
+            quadro,
+            text="Parar",
+            style="Secundario.TButton",
+            command=self._parar,
+            state="disabled",
         )
         self.btn_parar.pack(side="left", padx=(8, 0))
 
-        self.btn_abrir_pasta = ttk.Button(
-            quadro, text="Abrir pasta de saída", command=self._abrir_pasta
-        )
-        self.btn_abrir_pasta.pack(side="right")
-
     def _criar_progresso(self) -> None:
-        quadro = ttk.Frame(self)
-        quadro.grid(row=5, column=0, sticky="sew", padx=12, pady=(6, 8))
-        quadro.columnconfigure(0, weight=1)
+        rodape = tk.Frame(
+            self, bg=COR_CARTAO, highlightbackground=COR_BORDA, highlightthickness=1
+        )
+        rodape.grid(
+            row=4,
+            column=0,
+            sticky="ew",
+            padx=self._px(12),
+            pady=(self._px(4), self._px(12)),
+        )
+        rodape.columnconfigure(1, weight=1)
 
-        self.lbl_status = ttk.Label(quadro, text="Pronto para começar.")
-        self.lbl_status.grid(row=0, column=0, sticky="w")
+        self.lbl_status = ttk.Label(
+            rodape, text="Pronto para começar.", style="Status.TLabel"
+        )
+        self.lbl_status.grid(row=0, column=0, sticky="w", padx=12, pady=8)
 
-        self.progresso = ttk.Progressbar(quadro, mode="determinate", maximum=1, value=0)
-        self.progresso.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        self.progresso = ttk.Progressbar(
+            rodape,
+            mode="determinate",
+            maximum=1,
+            value=0,
+            style="Barra.Horizontal.TProgressbar",
+        )
+        self.progresso.grid(row=0, column=1, sticky="ew", padx=12)
+
+        self.btn_abrir_pasta = ttk.Button(
+            rodape,
+            text="Abrir pasta de saída",
+            style="Link.TButton",
+            command=self._abrir_pasta,
+        )
+        self.btn_abrir_pasta.grid(row=0, column=2, sticky="e", padx=12)
 
     def _montar_aba_planilhas(self) -> None:
         """Aba com as planilhas geradas (duplo clique abre o arquivo)."""
@@ -496,9 +735,10 @@ class AplicativoGUI(tk.Tk):
         self.arvore = ttk.Treeview(aba, columns=colunas, show="headings")
         self.arvore.heading("arquivo", text="Arquivo")
         self.arvore.heading("detalhe", text="Conteúdo / situação")
-        self.arvore.column("arquivo", width=430, anchor="w")
-        self.arvore.column("detalhe", width=380, anchor="w")
+        self.arvore.column("arquivo", width=self._px(430), anchor="w")
+        self.arvore.column("detalhe", width=self._px(380), anchor="w")
         self.arvore.grid(row=0, column=0, sticky="nsew")
+        self.arvore.tag_configure("zebra", background=COR_ZEBRA)
         self.arvore.bind("<Double-1>", self._abrir_selecionado)
 
         rolagem = ttk.Scrollbar(aba, orient="vertical", command=self.arvore.yview)
@@ -761,11 +1001,14 @@ class AplicativoGUI(tk.Tk):
             novo = id(edital) in ids_novos
             if novo:
                 self._novos_iids.append(str(indice))
+                tags = ("zebra",) if indice % 2 else ()
+            else:
+                tags = ("conhecido",)
             self.tree_editais.insert(
                 "",
                 "end",
                 iid=str(indice),
-                tags=() if novo else ("conhecido",),
+                tags=tags,
                 values=(
                     edital.promotor,
                     edital.numero,
@@ -1048,6 +1291,7 @@ class AplicativoGUI(tk.Tk):
                     "end",
                     iid=str(resultado.arquivo),
                     values=(resultado.arquivo.name, detalhe),
+                    tags=("zebra",) if indice % 2 else (),
                 )
             else:
                 self.arvore.insert(
@@ -1055,6 +1299,7 @@ class AplicativoGUI(tk.Tk):
                     "end",
                     iid=f"erro-{indice}",
                     values=(resultado.url, f"Falhou: {resultado.erro or 'erro desconhecido'}"),
+                    tags=("zebra",) if indice % 2 else (),
                 )
 
         if self._cancelar.is_set():
@@ -1115,7 +1360,6 @@ class AplicativoGUI(tk.Tk):
 
 def main(autoteste: bool = False) -> int:
     """Abre a janela. ``autoteste`` só é usado na validação do executável."""
-    _habilitar_dpi()
     aplicativo = AplicativoGUI()
     if autoteste:
         aplicativo.after(800, aplicativo.destroy)
