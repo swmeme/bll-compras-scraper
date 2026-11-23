@@ -29,7 +29,7 @@ from .scraper import url_de_processo
 logger = logging.getLogger("bll_scraper")
 
 TITULO = "BLL Compras — Extrator de Licitações"
-VERSAO = "2.4"
+VERSAO = "2.4.1"
 COR_PRIMARIA = "#1f4e78"
 COR_PRIMARIA_ATIVA = "#173d5e"
 COR_TEXTO_CLARO = "#dbe5f1"
