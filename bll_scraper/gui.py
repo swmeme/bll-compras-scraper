@@ -19,17 +19,20 @@ from pathlib import Path
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
 from .editais import Edital, buscar_editais
+from .empresa import Empresa, carregar as carregar_empresa, salvar as salvar_empresa
 from .execucao import abrir_arquivo, normalizar_urls, processar_urls
 from .historico import registrar_busca
 from .models import ResultadoExecucao
 from .nomes import pasta_saida_padrao
 from .opcoes import ATIVIDADES, ESTADOS
+from .processos import carregar as carregar_processo
 from .scraper import url_de_processo
+from .documentos_gui import JanelaDocumentos
 
 logger = logging.getLogger("bll_scraper")
 
 TITULO = "BLL Compras — Extrator de Licitações"
-VERSAO = "2.4.2"
+VERSAO = "2.5.0"
 COR_FUNDO = "#eef2f6"
 COR_CARTAO = "#ffffff"
 COR_BORDA = "#d9dee5"
@@ -110,6 +113,7 @@ class AplicativoGUI(tk.Tk):
         self.minsize(self._px(900), self._px(560))
         self._definir_icone()
         self._config = _carregar_config()
+        self._empresa = carregar_empresa()
         self._fila: "queue.Queue" = queue.Queue()
         self._cancelar = threading.Event()
         self._thread: threading.Thread | None = None
@@ -384,12 +388,14 @@ class AplicativoGUI(tk.Tk):
         self.aba_busca = ttk.Frame(self.abas, padding=8)
         self.aba_links = ttk.Frame(self.abas, padding=8)
         self.aba_planilhas = ttk.Frame(self.abas, padding=8)
+        self.aba_empresa = ttk.Frame(self.abas, padding=8)
         self.aba_log = ttk.Frame(self.abas, padding=8)
 
         for aba, titulo in (
             (self.aba_busca, "Buscar editais"),
             (self.aba_links, "Links manuais"),
             (self.aba_planilhas, "Planilhas geradas"),
+            (self.aba_empresa, "Empresa"),
             (self.aba_log, "Detalhes"),
         ):
             self.abas.add(aba, text=titulo)
@@ -397,6 +403,7 @@ class AplicativoGUI(tk.Tk):
         self._montar_aba_busca()
         self._montar_aba_links()
         self._montar_aba_planilhas()
+        self._montar_aba_empresa()
         self._montar_aba_log()
 
     def _montar_aba_busca(self) -> None:
@@ -729,7 +736,22 @@ class AplicativoGUI(tk.Tk):
         """Aba com as planilhas geradas (duplo clique abre o arquivo)."""
         aba = self.aba_planilhas
         aba.columnconfigure(0, weight=1)
-        aba.rowconfigure(0, weight=1)
+        aba.rowconfigure(1, weight=1)
+
+        topo = ttk.Frame(aba)
+        topo.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        ttk.Label(
+            topo,
+            text="Selecione a planilha do processo para gerar proposta e declarações.",
+            style="Dica.TLabel",
+        ).pack(side="left")
+        self.btn_documentos = ttk.Button(
+            topo,
+            text="Gerar documentos…",
+            style="Primario.TButton",
+            command=self._gerar_documentos,
+        )
+        self.btn_documentos.pack(side="right")
 
         colunas = ("arquivo", "detalhe")
         self.arvore = ttk.Treeview(aba, columns=colunas, show="headings")
@@ -737,13 +759,67 @@ class AplicativoGUI(tk.Tk):
         self.arvore.heading("detalhe", text="Conteúdo / situação")
         self.arvore.column("arquivo", width=self._px(430), anchor="w")
         self.arvore.column("detalhe", width=self._px(380), anchor="w")
-        self.arvore.grid(row=0, column=0, sticky="nsew")
+        self.arvore.grid(row=1, column=0, sticky="nsew")
         self.arvore.tag_configure("zebra", background=COR_ZEBRA)
         self.arvore.bind("<Double-1>", self._abrir_selecionado)
 
         rolagem = ttk.Scrollbar(aba, orient="vertical", command=self.arvore.yview)
-        rolagem.grid(row=0, column=1, sticky="ns")
+        rolagem.grid(row=1, column=1, sticky="ns")
         self.arvore.configure(yscrollcommand=rolagem.set)
+
+    def _montar_aba_empresa(self) -> None:
+        """Dados fixos que entram na proposta e nas declarações."""
+        aba = self.aba_empresa
+        aba.columnconfigure(1, weight=1)
+        aba.columnconfigure(3, weight=1)
+
+        campos = [
+            ("razao_social", "Razão social"),
+            ("cnpj", "CNPJ"),
+            ("endereco", "Endereço"),
+            ("cidade", "Cidade"),
+            ("uf", "UF"),
+            ("cep", "CEP"),
+            ("inscricao_municipal", "Inscrição municipal"),
+            ("telefones", "Telefones"),
+            ("email", "E-mail"),
+            ("banco", "Banco"),
+            ("agencia", "Agência"),
+            ("conta", "Conta corrente"),
+            ("representante_nome", "Representante"),
+            ("representante_cpf", "CPF do representante"),
+            ("representante_rg", "RG do representante"),
+            ("representante_cargo", "Cargo"),
+            ("representante_nacionalidade", "Nacionalidade"),
+            ("representante_estado_civil", "Estado civil"),
+            ("representante_endereco", "Endereço do representante"),
+            ("validade_dias", "Validade da proposta (dias)"),
+        ]
+        self._campos_empresa: dict[str, tk.StringVar] = {}
+        for indice, (atributo, rotulo) in enumerate(campos):
+            linha, coluna = divmod(indice, 2)
+            base = coluna * 2
+            ttk.Label(aba, text=rotulo + ":").grid(
+                row=linha, column=base, sticky="e", padx=(0, 6), pady=3
+            )
+            variavel = tk.StringVar(value=str(getattr(self._empresa, atributo)))
+            ttk.Entry(aba, textvariable=variavel).grid(
+                row=linha, column=base + 1, sticky="ew", pady=3
+            )
+            self._campos_empresa[atributo] = variavel
+
+        ttk.Button(
+            aba,
+            text="Salvar dados da empresa",
+            style="Primario.TButton",
+            command=self._salvar_empresa,
+        ).grid(
+            row=(len(campos) + 1) // 2 + 1,
+            column=0,
+            columnspan=4,
+            sticky="w",
+            pady=(12, 0),
+        )
 
     def _montar_aba_log(self) -> None:
         """Aba com o log da busca/extração."""
@@ -902,6 +978,50 @@ class AplicativoGUI(tk.Tk):
             abrir_arquivo(caminho)
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("BLL Compras", f"Não foi possível abrir o arquivo.\n\n{exc}")
+
+    def _gerar_documentos(self) -> None:
+        """Abre a escolha de lotes/preços para a planilha selecionada."""
+        selecionado = self.arvore.selection()
+        if not selecionado:
+            messagebox.showwarning(
+                "BLL Compras", "Selecione uma planilha na lista para gerar os documentos."
+            )
+            return
+
+        caminho = Path(selecionado[0])
+        processo = carregar_processo(caminho.parent) if caminho.exists() else None
+        if processo is None:
+            messagebox.showwarning(
+                "BLL Compras",
+                "Os dados do processo não foram encontrados.\n\n"
+                "Extraia a licitação novamente para gerar os documentos.",
+            )
+            return
+
+        JanelaDocumentos(self, processo, self._empresa, caminho.parent)
+
+    def _salvar_empresa(self) -> None:
+        for atributo, variavel in self._campos_empresa.items():
+            texto = variavel.get().strip()
+            if atributo == "validade_dias":
+                try:
+                    setattr(self._empresa, atributo, int(texto))
+                except ValueError:
+                    messagebox.showerror(
+                        "BLL Compras", "A validade da proposta deve ser um número de dias."
+                    )
+                    return
+            else:
+                setattr(self._empresa, atributo, texto)
+
+        try:
+            salvar_empresa(self._empresa)
+        except OSError as exc:
+            messagebox.showerror(
+                "BLL Compras", f"Não foi possível salvar os dados da empresa.\n\n{exc}"
+            )
+            return
+        messagebox.showinfo("BLL Compras", "Dados da empresa salvos.")
 
     # -------------------------------------------------------------- execução
     def _iniciar(self) -> None:

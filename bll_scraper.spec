@@ -14,6 +14,7 @@ app = Analysis(
     datas=[
         ("recursos/bll.ico", "recursos"),
         ("recursos/bll.png", "recursos"),
+        ("recursos/modelos", "recursos/modelos"),
         # Inclui o selenium-manager (baixa/gerencia o ChromeDriver sozinho).
         *collect_data_files("selenium"),
     ],

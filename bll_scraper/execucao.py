@@ -16,6 +16,7 @@ from .excel import salvar_excel
 from .historico import registrar_planilha
 from .models import Processo, ResultadoExecucao
 from .nomes import pasta_do_processo, pasta_saida_padrao
+from .processos import salvar as salvar_processo
 from .scraper import BLLScraper, ScrapingError
 
 logger = logging.getLogger("bll_scraper")
@@ -121,6 +122,13 @@ def processar_urls(
 
             caminho = salvar_excel(processo, pasta_do_processo(processo, base))
             logger.info("Planilha salva: %s", caminho.resolve())
+            try:
+                salvar_processo(processo, caminho.parent)
+            except OSError:
+                logger.warning(
+                    "Não foi possível salvar os dados do processo em JSON.",
+                    exc_info=True,
+                )
             resultado.processo = processo
             resultado.arquivo = caminho
             _apagar_planilha_antiga(base, processo, caminho)
