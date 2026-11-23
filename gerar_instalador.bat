@@ -8,18 +8,20 @@ echo ============================================================
 echo.
 
 echo [1/4] Verificando o Python...
-python --version >nul 2>nul
+set "PY=python"
+if exist ".venv\Scripts\python.exe" set "PY=.venv\Scripts\python.exe"
+%PY% --version >nul 2>nul
 if errorlevel 1 (
-    echo Python nao encontrado no PATH. Instale o Python 3.10+ e tente de novo.
+    echo Python nao encontrado no PATH. Rode setup.bat ou instale o Python 3.10+.
     goto erro
 )
 
 echo [2/4] Instalando dependencias de empacotamento...
-python -m pip install --upgrade --quiet pyinstaller >nul
+%PY% -m pip install --upgrade --quiet -r requirements-dev.txt >nul
 if errorlevel 1 goto erro
 
 echo [3/4] Gerando o executavel com PyInstaller...
-python -m PyInstaller --noconfirm --clean bll_scraper.spec
+%PY% -m PyInstaller --noconfirm --clean bll_scraper.spec
 if errorlevel 1 goto erro
 
 echo      Testando o executavel gerado...

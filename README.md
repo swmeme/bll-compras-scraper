@@ -81,16 +81,18 @@ BLL Scraper/
 
 ## Gerar o instalador
 
-Pré-requisitos: Python 3.10+, `pip` e
+Pré-requisitos: Python 3.10+ e
 [Inno Setup 6](https://jrsoftware.org/isinfo.php) (instale com
 `winget install JRSoftware.InnoSetup`).
 
 ```bat
+setup.bat
 gerar_instalador.bat
 ```
 
-O script instala o PyInstaller, gera `dist\BLL Compras\BLL Compras.exe`, testa o
-executável e compila o instalador em
+O script usa o Python do `.venv`, instala o PyInstaller dentro dele (sem mexer
+no Python global), gera `dist\BLL Compras\BLL Compras.exe`, testa o executável e
+compila o instalador em
 `dist\Instalador BLL Compras 2.4.0.exe`.
 
 O executável é **onedir** (pasta com `BLL Compras.exe` e `_internal`), o que
@@ -107,6 +109,13 @@ Observações:
 
 ## Instalação
 
+### Instalador pronto (GitHub Releases)
+
+Os instaladores publicados ficam na página de
+[Releases](https://github.com/swmeme/bll-compras-scraper/releases). Baixe o
+`Instalador BLL Compras <versão>.exe` mais recente e siga os passos da seção
+abaixo.
+
 ### Programa instalável (`.exe`) — recomendado para uso normal
 
 1. Rode **`Instalador BLL Compras 2.4.0.exe`**.
@@ -121,12 +130,24 @@ O instalador também pode ser gerado a partir do código — veja
 
 ### Rodando pelo código (desenvolvedor)
 
-Requisitos: Python 3.10+ e Google Chrome instalado.
+Requisitos: Git, Python 3.10+ e Google Chrome instalado.
 
 ```bat
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
+git clone https://github.com/swmeme/bll-compras-scraper.git
+cd bll-compras-scraper
+setup.bat
+```
+
+O `setup.bat` cria o ambiente virtual `.venv`, instala as dependências do
+`requirements.txt` e mostra as versões instaladas. Pode ser rodado de novo sem
+problema: ele reaproveita o `.venv` que já existe.
+
+Depois disso, use `interface.bat` (interface gráfica) ou `executar.bat` (linha
+de comando) — os dois usam o Python do `.venv` automaticamente, sem precisar
+ativar nada. Para rodar os testes:
+
+```bat
+.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 O Selenium atual baixa e gerencia o ChromeDriver sozinho. Não é mais necessário
