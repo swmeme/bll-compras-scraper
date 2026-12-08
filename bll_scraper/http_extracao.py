@@ -12,6 +12,7 @@ import re
 import threading
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 
 import requests
 from bs4 import BeautifulSoup
@@ -79,6 +80,24 @@ def _extrair_lote(linha, timeout: int):
         timeout,
     )
     return numero, painel
+
+
+def data_fim_propostas(url: str, timeout: int = 45) -> datetime | None:
+    """Consulta só as informações gerais e devolve o fim das propostas.
+
+    É uma requisição por processo, usada para preencher a coluna do painel de
+    editais sem extrair os lotes/itens.
+    """
+    consulta = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+    param1 = (consulta.get("param1") or [""])[0]
+    if not param1:
+        raise ExtracaoHTTPError("O link não tem o parâmetro param1.")
+
+    codificado = urllib.parse.quote(param1, safe="")
+    info = _postar(f"/Process/ProcessInformation?param1={codificado}", timeout)
+    campos = parse_info_gerais(info, url)
+    valor = campos.get("FIM REC. PROPOSTA")
+    return valor if isinstance(valor, datetime) else None
 
 
 def extrair(url: str, timeout: int = 45) -> Processo:

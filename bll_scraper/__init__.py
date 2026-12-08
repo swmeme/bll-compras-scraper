@@ -3,6 +3,7 @@
 from .editais import Edital, buscar_editais
 from .excel import salvar_excel
 from .execucao import ler_urls_de_arquivo, normalizar_urls, processar_urls
+from .limpeza import DIAS_PADRAO, limpar_antigas, selecionar_antigas
 from .models import Item, Lote, Processo
 from .nomes import nome_pasta_processo, pasta_do_processo, pasta_saida_padrao
 from .parsing import CABECALHO_GERAL, CABECALHO_ITENS
@@ -23,8 +24,11 @@ __all__ = [
     "nome_pasta_processo",
     "pasta_do_processo",
     "pasta_saida_padrao",
+    "DIAS_PADRAO",
+    "limpar_antigas",
+    "selecionar_antigas",
     "CABECALHO_GERAL",
     "CABECALHO_ITENS",
 ]
 
-__version__ = "2.5.0"
+__version__ = "2.7.1"

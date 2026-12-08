@@ -105,11 +105,19 @@ class Edital:
     objeto: str = ""
     lotes: int = 0
     disputa: datetime | None = None
+    fim_propostas: datetime | None = None
 
     @property
     def disputa_texto(self) -> str:
         """Data da disputa no formato da interface (``dd/mm/aaaa hh:mm``)."""
         return self.disputa.strftime("%d/%m/%Y %H:%M") if self.disputa else ""
+
+    @property
+    def fim_propostas_texto(self) -> str:
+        """Fim do recebimento de propostas no formato da interface."""
+        if not self.fim_propostas:
+            return ""
+        return self.fim_propostas.strftime("%d/%m/%Y %H:%M")
 
 
 def parse_editais(html: str) -> list[Edital]:

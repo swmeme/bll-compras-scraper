@@ -15,24 +15,33 @@ import sys
 import threading
 import tkinter as tk
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
-from .editais import Edital, buscar_editais
+from .editais import Edital, buscar_editais, chave_edital
 from .empresa import Empresa, carregar as carregar_empresa, salvar as salvar_empresa
 from .execucao import abrir_arquivo, normalizar_urls, processar_urls
-from .historico import registrar_busca
+from .historico import (
+    chave_processo,
+    preencher_datas,
+    registrar_busca,
+    registrar_datas,
+)
+from .http_extracao import data_fim_propostas
+from .limpeza import DIAS_PADRAO, limpar_antigas, selecionar_antigas
 from .models import ResultadoExecucao
 from .nomes import pasta_saida_padrao
 from .opcoes import ATIVIDADES, ESTADOS
 from .processos import carregar as carregar_processo
-from .scraper import url_de_processo
+from .scraper import url_de_processo, validar_selenium
 from .documentos_gui import JanelaDocumentos
 
 logger = logging.getLogger("bll_scraper")
 
 TITULO = "BLL Compras — Extrator de Licitações"
-VERSAO = "2.5.0"
+VERSAO = "2.7.1"
 COR_FUNDO = "#eef2f6"
 COR_CARTAO = "#ffffff"
 COR_BORDA = "#d9dee5"
@@ -121,6 +130,13 @@ class AplicativoGUI(tk.Tk):
         self._editais: list[Edital] = []
         self._novos_iids: list[str] = []
         self._pasta_atual: Path | None = None
+        self._spinner_apos: str | None = None
+        self._angulo_spinner = 0
+        self._barra_indeterminada = False
+        self._cancelar_datas = threading.Event()
+        self._geracao_busca = 0
+        self._datas_tentadas: set[int] = set()
+        self._extraidos_busca: set[str] = set()
 
         self._configurar_estilo()
         self._construir()
@@ -509,6 +525,7 @@ class AplicativoGUI(tk.Tk):
             text="Extrair selecionados",
             style="Primario.TButton",
             command=self._extrair_selecionados,
+            state="disabled",
         )
         self.btn_extrair_editais.pack(side="left", padx=(6, 0))
 
@@ -517,7 +534,7 @@ class AplicativoGUI(tk.Tk):
         )
         self.lbl_editais.pack(side="left", padx=(12, 0))
 
-        colunas = ("promotor", "numero", "modalidade", "lotes", "disputa", "objeto")
+        colunas = ("promotor", "numero", "modalidade", "lotes", "disputa", "fim", "objeto")
         self.tree_editais = ttk.Treeview(
             aba, columns=colunas, show="headings", height=7, selectmode="extended"
         )
@@ -529,7 +546,8 @@ class AplicativoGUI(tk.Tk):
             "modalidade": ("Modalidade", 115),
             "lotes": ("Lotes", 50),
             "disputa": ("Disputa", 110),
-            "objeto": ("Objeto", 320),
+            "fim": ("Fim propostas", 120),
+            "objeto": ("Objeto", 300),
         }
         for coluna, (titulo, largura) in titulos.items():
             self.tree_editais.heading(coluna, text=titulo)
@@ -543,6 +561,7 @@ class AplicativoGUI(tk.Tk):
         self.tree_editais.tag_configure("zebra", background=COR_ZEBRA)
         self.tree_editais.grid(row=4, column=0, sticky="nsew")
         self.tree_editais.bind("<Double-1>", self._abrir_edital)
+        self.tree_editais.bind("<<TreeviewSelect>>", self._atualizar_botoes_selecao)
 
         rolagem = ttk.Scrollbar(aba, orient="vertical", command=self.tree_editais.yview)
         rolagem.grid(row=4, column=1, sticky="ns")
@@ -708,12 +727,35 @@ class AplicativoGUI(tk.Tk):
             padx=self._px(12),
             pady=(self._px(4), self._px(12)),
         )
-        rodape.columnconfigure(1, weight=1)
+        rodape.columnconfigure(2, weight=1)
+
+        # Espiral desenhada em um Canvas: não depende da fonte nem de emoji.
+        self.spinner = tk.Canvas(
+            rodape,
+            width=self._px(18),
+            height=self._px(18),
+            bg=COR_CARTAO,
+            highlightthickness=0,
+        )
+        self.spinner.grid(row=0, column=0, padx=(12, 4), pady=8)
+        lado = self._px(18)
+        self._arco_spinner = self.spinner.create_arc(
+            2,
+            2,
+            lado - 2,
+            lado - 2,
+            start=0,
+            extent=100,
+            style="arc",
+            outline=COR_PRIMARIA,
+            width=2,
+            state="hidden",
+        )
 
         self.lbl_status = ttk.Label(
             rodape, text="Pronto para começar.", style="Status.TLabel"
         )
-        self.lbl_status.grid(row=0, column=0, sticky="w", padx=12, pady=8)
+        self.lbl_status.grid(row=0, column=1, sticky="w", padx=(0, 12), pady=8)
 
         self.progresso = ttk.Progressbar(
             rodape,
@@ -722,7 +764,7 @@ class AplicativoGUI(tk.Tk):
             value=0,
             style="Barra.Horizontal.TProgressbar",
         )
-        self.progresso.grid(row=0, column=1, sticky="ew", padx=12)
+        self.progresso.grid(row=0, column=2, sticky="ew")
 
         self.btn_abrir_pasta = ttk.Button(
             rodape,
@@ -730,7 +772,64 @@ class AplicativoGUI(tk.Tk):
             style="Link.TButton",
             command=self._abrir_pasta,
         )
-        self.btn_abrir_pasta.grid(row=0, column=2, sticky="e", padx=12)
+        self.btn_abrir_pasta.grid(row=0, column=3, sticky="e", padx=12)
+
+        # Atalhos de teclado: F5 busca e Esc interrompe o que estiver rodando.
+        self.bind("<F5>", lambda _evento: self._iniciar_busca())
+        self.bind("<Escape>", self._atalho_parar)
+
+    def _iniciar_indicador(self, texto: str) -> None:
+        """Liga a barra indeterminada e a espiral até chegar progresso real."""
+        self.lbl_status.configure(text=texto)
+        self._cancelar_spinner()
+        self.progresso.stop()
+        self.progresso.configure(mode="indeterminate", maximum=1, value=0)
+        # 50 ms é o passo normal do ttk; 12 ms piscava em telas com escala.
+        self.progresso.start(50)
+        self._barra_indeterminada = True
+        self._angulo_spinner = 0
+        self.spinner.itemconfigure(self._arco_spinner, state="normal", start=0)
+        self._agendar_spinner()
+
+    def _agendar_spinner(self) -> None:
+        self._spinner_apos = self.after(60, self._animar_spinner)
+
+    def _animar_spinner(self) -> None:
+        # O item é reaproveitado: recriar o arco a cada quadro causava pisca.
+        self._spinner_apos = None
+        self.spinner.itemconfigure(self._arco_spinner, start=self._angulo_spinner)
+        self._angulo_spinner = (self._angulo_spinner - 30) % 360
+        self._agendar_spinner()
+
+    def _cancelar_spinner(self) -> None:
+        if self._spinner_apos is None:
+            return
+        try:
+            self.after_cancel(self._spinner_apos)
+        except tk.TclError:
+            logger.debug("O temporizador do spinner já havia terminado.")
+        self._spinner_apos = None
+
+    def _parar_indicador(self) -> None:
+        """Desliga a espiral e volta a barra para o modo determinado."""
+        self._cancelar_spinner()
+        self.spinner.itemconfigure(self._arco_spinner, state="hidden")
+        if self._barra_indeterminada:
+            self.progresso.stop()
+            self.progresso.configure(mode="determinate")
+            self._barra_indeterminada = False
+
+    def _mostrar_progresso(self, feito: int, total: int, texto: str) -> None:
+        if self._barra_indeterminada:
+            self.progresso.stop()
+            self.progresso.configure(mode="determinate")
+            self._barra_indeterminada = False
+        self.progresso.configure(maximum=max(int(total), 1), value=int(feito))
+        self.lbl_status.configure(text=texto)
+
+    def _atalho_parar(self, _evento: object = None) -> None:
+        if self._em_execucao:
+            self._parar()
 
     def _montar_aba_planilhas(self) -> None:
         """Aba com as planilhas geradas (duplo clique abre o arquivo)."""
@@ -750,8 +849,17 @@ class AplicativoGUI(tk.Tk):
             text="Gerar documentos…",
             style="Primario.TButton",
             command=self._gerar_documentos,
+            state="disabled",
         )
         self.btn_documentos.pack(side="right")
+
+        self.btn_limpar_antigas = ttk.Button(
+            topo,
+            text=f"Limpar antigas ({DIAS_PADRAO} dias)",
+            style="Secundario.TButton",
+            command=self._limpar_antigas,
+        )
+        self.btn_limpar_antigas.pack(side="right", padx=(0, 8))
 
         colunas = ("arquivo", "detalhe")
         self.arvore = ttk.Treeview(aba, columns=colunas, show="headings")
@@ -762,6 +870,7 @@ class AplicativoGUI(tk.Tk):
         self.arvore.grid(row=1, column=0, sticky="nsew")
         self.arvore.tag_configure("zebra", background=COR_ZEBRA)
         self.arvore.bind("<Double-1>", self._abrir_selecionado)
+        self.arvore.bind("<<TreeviewSelect>>", self._atualizar_botoes_selecao)
 
         rolagem = ttk.Scrollbar(aba, orient="vertical", command=self.arvore.yview)
         rolagem.grid(row=1, column=1, sticky="ns")
@@ -981,6 +1090,94 @@ class AplicativoGUI(tk.Tk):
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("BLL Compras", f"Não foi possível abrir o arquivo.\n\n{exc}")
 
+    def _limpar_antigas(self) -> None:
+        """Move para a Lixeira os processos encerrados há mais de 15 dias."""
+        if self._em_execucao:
+            return
+        pasta = self._pasta_de_saida()
+        if pasta is None:
+            return
+
+        antigas = selecionar_antigas(pasta, DIAS_PADRAO)
+        if not antigas:
+            messagebox.showinfo(
+                "BLL Compras",
+                f"Nenhum processo com mais de {DIAS_PADRAO} dias foi "
+                f"encontrado em:\n{pasta}",
+            )
+            return
+
+        amostra = "\n".join(
+            f"• {item.pasta.name} (fim em {item.data:%d/%m/%Y})"
+            for item in antigas[:8]
+        )
+        if len(antigas) > 8:
+            amostra += f"\n… e mais {len(antigas) - 8} processo(s)."
+
+        if not messagebox.askyesno(
+            "BLL Compras",
+            f"{len(antigas)} processo(s) com mais de {DIAS_PADRAO} dias "
+            "serão movidos para a Lixeira:\n\n"
+            f"{amostra}\n\n"
+            "As planilhas e documentos poderão ser recuperados pela Lixeira "
+            "do Windows.\n\nDeseja continuar?",
+            icon="warning",
+        ):
+            return
+
+        self.config(cursor="watch")
+        self.update_idletasks()
+        try:
+            resultado = limpar_antigas(pasta, DIAS_PADRAO)
+        finally:
+            self.config(cursor="")
+
+        self._remover_planilhas(resultado.movidos)
+
+        if resultado.movidos:
+            self.lbl_status.configure(
+                text=f"{len(resultado.movidos)} processo(s) antigo(s) "
+                "movido(s) para a Lixeira."
+            )
+            self._registrar(
+                f"Limpeza: {len(resultado.movidos)} processo(s) movido(s) "
+                "para a Lixeira.",
+                "sucesso",
+            )
+        if resultado.falhas:
+            detalhe = "\n".join(
+                f"• {caminho.name}: {erro}"
+                for caminho, erro in resultado.falhas[:5]
+            )
+            messagebox.showwarning(
+                "BLL Compras",
+                f"{len(resultado.falhas)} pasta(s) não puderam ser "
+                f"movidas:\n\n{detalhe}",
+            )
+        else:
+            messagebox.showinfo(
+                "BLL Compras",
+                f"{len(resultado.movidos)} processo(s) movido(s) para a Lixeira.",
+            )
+
+    def _remover_planilhas(self, movidas: list[Path]) -> None:
+        """Tira da lista as planilhas que estavam nas pastas removidas."""
+        if not movidas:
+            return
+        raizes = {pasta.resolve() for pasta in movidas}
+        restantes = 0
+        for iid in self.arvore.get_children():
+            if iid.startswith("erro-"):
+                restantes += 1
+                continue
+            caminho = Path(iid)
+            if any(caminho == raiz or raiz in caminho.parents for raiz in raizes):
+                self.arvore.delete(iid)
+            else:
+                restantes += 1
+        self.abas.tab(self.aba_planilhas, text=f"Planilhas geradas ({restantes})")
+        self._atualizar_botoes_selecao()
+
     def _gerar_documentos(self) -> None:
         """Abre a escolha de lotes/preços para a planilha selecionada."""
         selecionado = self.arvore.selection()
@@ -1070,10 +1267,11 @@ class AplicativoGUI(tk.Tk):
 
         self._salvar_config()
         self._cancelar.clear()
+        self._cancelar_datas.set()
+        self._geracao_busca += 1
         self._configurar_log(pasta, self.var_debug.get())
         self._definir_execucao(True)
-        self.progresso.configure(maximum=1, value=0)
-        self.lbl_status.configure(text="Consultando os editais no site…")
+        self._iniciar_indicador("Consultando os editais no site…")
         self._registrar("")
         self._registrar(
             f"Busca: {self.var_atividade.get()} / {self.var_estado.get()}"
@@ -1107,12 +1305,38 @@ class AplicativoGUI(tk.Tk):
         else:
             self._fila.put(("editais", editais))
 
+    def _valores_edital(self, indice: int, edital: Edital) -> tuple:
+        """Colunas da lista de editais, na mesma ordem do cabeçalho."""
+        if edital.fim_propostas_texto:
+            fim = edital.fim_propostas_texto
+        elif indice in self._datas_tentadas:
+            fim = "—"
+        else:
+            fim = "…"
+        return (
+            edital.promotor,
+            edital.numero,
+            edital.modalidade,
+            edital.lotes,
+            edital.disputa_texto,
+            fim,
+            edital.objeto,
+        )
+
     def _mostrar_editais(self, editais: list[Edital]) -> None:
         """Preenche a aba de resultados marcando o que já foi visto antes."""
+        self._parar_indicador()
         self._definir_execucao(False)
-        self._editais = list(editais)
+        self._cancelar_datas.set()
+        self._geracao_busca += 1
+        geracao = self._geracao_busca
+        self._cancelar_datas = threading.Event()
+        self._datas_tentadas.clear()
+        self._extraidos_busca.clear()
 
         pasta = self._pasta_atual or pasta_saida_padrao()
+        # Reaproveita as datas já carregadas em buscas anteriores.
+        self._editais = preencher_datas(pasta, list(editais))
         novos, conhecidos = registrar_busca(pasta, self._editais)
         ids_novos = {id(edital) for edital in novos}
 
@@ -1131,19 +1355,13 @@ class AplicativoGUI(tk.Tk):
                 "end",
                 iid=str(indice),
                 tags=tags,
-                values=(
-                    edital.promotor,
-                    edital.numero,
-                    edital.modalidade,
-                    edital.lotes,
-                    edital.disputa_texto,
-                    edital.objeto,
-                ),
+                values=self._valores_edital(indice, edital),
             )
 
         self.abas.tab(self.aba_busca, text=f"Buscar editais ({len(self._editais)})")
         self.abas.select(self.aba_busca)
-        self.progresso.configure(value=self.progresso.cget("maximum"))
+        self.progresso.configure(maximum=1, value=1)
+        self._atualizar_botoes_selecao()
 
         if self._editais:
             self.lbl_status.configure(
@@ -1161,6 +1379,7 @@ class AplicativoGUI(tk.Tk):
                 "sucesso" if novos else "aviso",
             )
             self._notificar(novos, conhecidos)
+            self._iniciar_carga_datas(pasta, geracao)
         else:
             self.lbl_status.configure(text="Nenhum edital encontrado.")
             self.lbl_editais.configure(text="Nenhum edital encontrado nesta busca.")
@@ -1171,6 +1390,69 @@ class AplicativoGUI(tk.Tk):
                 "Nenhum edital encontrado para esta atividade e estado.\n\n"
                 "Tente outra combinação ou escolha 'Todas as atividades'.",
             )
+
+    def _iniciar_carga_datas(self, pasta: Path, geracao: int) -> None:
+        """Busca em segundo plano o fim das propostas que ainda não têm data."""
+        pendentes = [
+            indice
+            for indice, edital in enumerate(self._editais)
+            if edital.fim_propostas is None
+        ]
+        if not pendentes:
+            return
+        threading.Thread(
+            target=self._carregar_datas,
+            args=(pasta, geracao, self._timeout(), list(self._editais), pendentes),
+            daemon=True,
+        ).start()
+
+    def _carregar_datas(
+        self,
+        pasta: Path,
+        geracao: int,
+        timeout: int,
+        editais: list[Edital],
+        pendentes: list[int],
+    ) -> None:
+        """Consulta o ProcessInformation em paralelo e atualiza a lista."""
+        total = len(pendentes)
+        datas = {}
+        self._fila.put(("datas_total", (geracao, total)))
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            futuros = {
+                executor.submit(
+                    data_fim_propostas, editais[indice].url, timeout
+                ): indice
+                for indice in pendentes
+            }
+            for feito, futuro in enumerate(as_completed(futuros), 1):
+                if self._cancelar_datas.is_set() or geracao != self._geracao_busca:
+                    for pendente in futuros:
+                        pendente.cancel()
+                    break
+                indice = futuros[futuro]
+                try:
+                    data = futuro.result()
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug(
+                        "Fim das propostas indisponível para %s: %s",
+                        editais[indice].url,
+                        exc,
+                    )
+                    data = None
+                if data is not None:
+                    datas[chave_edital(editais[indice])] = data
+                self._fila.put(("data_edital", (geracao, indice, data)))
+                self._fila.put(("datas_progresso", (geracao, feito, total)))
+
+        if (
+            datas
+            and not self._cancelar_datas.is_set()
+            and geracao == self._geracao_busca
+        ):
+            registrar_datas(pasta, datas)
+        self._fila.put(("datas_fim", (geracao, len(datas))))
 
     def _notificar(self, novos: list[Edital], conhecidos: list[Edital]) -> None:
         """Mostra o aviso interno de licitações novas (em vermelho ficam as antigas)."""
@@ -1195,12 +1477,29 @@ class AplicativoGUI(tk.Tk):
             return
         self.tree_editais.selection_set(self._novos_iids)
         self.tree_editais.see(self._novos_iids[0])
+        self._atualizar_botoes_selecao()
 
     def _selecionar_todos_editais(self) -> None:
         self.tree_editais.selection_set(self.tree_editais.get_children())
+        self._atualizar_botoes_selecao()
 
     def _limpar_selecao_editais(self) -> None:
         self.tree_editais.selection_remove(self.tree_editais.selection())
+        self._atualizar_botoes_selecao()
+
+    def _atualizar_botoes_selecao(self, _evento: object = None) -> None:
+        """Habilita as ações que dependem de uma linha selecionada."""
+        if self._em_execucao:
+            return
+        self.btn_extrair_editais.configure(
+            state="normal" if self.tree_editais.selection() else "disabled"
+        )
+        tem_planilha = any(
+            not iid.startswith("erro-") for iid in self.arvore.selection()
+        )
+        self.btn_documentos.configure(
+            state="normal" if tem_planilha else "disabled"
+        )
 
     def _extrair_selecionados(self) -> None:
         """Extrai as planilhas dos editais marcados na aba de resultados."""
@@ -1216,13 +1515,38 @@ class AplicativoGUI(tk.Tk):
             )
             return
 
-        urls = [
-            self._editais[int(item)].url
-            for item in selecionados
-            if int(item) < len(self._editais)
-        ]
+        urls: list[str] = []
+        vistos: set[str] = set()
+        repetidos = 0
+        for item in selecionados:
+            try:
+                indice = int(item)
+            except (TypeError, ValueError):
+                continue
+            if not 0 <= indice < len(self._editais):
+                continue
+            edital = self._editais[indice]
+            chave = chave_edital(edital)
+            if chave in vistos or chave in self._extraidos_busca:
+                repetidos += 1
+                continue
+            vistos.add(chave)
+            urls.append(edital.url)
+
         if not urls:
+            messagebox.showinfo(
+                "BLL Compras",
+                "Os editais selecionados já foram extraídos nesta busca.\n\n"
+                "Faça uma nova busca se quiser extrair novamente.",
+            )
             return
+
+        if repetidos:
+            self._registrar(
+                f"{repetidos} edital(is) repetido(s) ou já extraído(s) "
+                "nesta busca foram ignorados.",
+                "aviso",
+            )
 
         if len(urls) > 20 and not messagebox.askyesno(
             "BLL Compras",
@@ -1254,12 +1578,13 @@ class AplicativoGUI(tk.Tk):
 
         self._salvar_config()
         self._cancelar.clear()
+        self._cancelar_datas.set()
+        self._geracao_busca += 1
         self._limpar_resultados()
         self._configurar_log(pasta, self.var_debug.get())
         self.abas.tab(self.aba_planilhas, text="Planilhas geradas")
         self._definir_execucao(True)
-        self.progresso.configure(maximum=len(urls), value=0)
-        self.lbl_status.configure(text=f"Extraindo 0 de {len(urls)} processo(s)…")
+        self._iniciar_indicador(f"Extraindo 0 de {len(urls)} processo(s)…")
 
         self._thread = threading.Thread(
             target=self._executar,
@@ -1324,13 +1649,20 @@ class AplicativoGUI(tk.Tk):
         self.btn_buscar.configure(state="disabled" if executando else "normal")
         self.cmb_atividade.configure(state="disabled" if executando else "readonly")
         self.cmb_estado.configure(state="disabled" if executando else "readonly")
-        for botao in (
-            self.btn_selecionar_todos,
-            self.btn_limpar_selecao,
-            self.btn_extrair_editais,
-            self.btn_novos,
-        ):
+        for botao in (self.btn_selecionar_todos, self.btn_limpar_selecao):
             botao.configure(state="disabled" if executando else "normal")
+
+        # Ações de seleção e limpeza ficam desabilitadas durante a execução.
+        self.btn_extrair_editais.configure(state="disabled")
+        self.btn_documentos.configure(state="disabled")
+        self.btn_limpar_antigas.configure(
+            state="disabled" if executando else "normal"
+        )
+        self.btn_novos.configure(
+            state="normal"
+            if not executando and self._novos_iids
+            else "disabled"
+        )
 
         estado = "disabled" if executando else "normal"
         self.txt_links.configure(state=estado)
@@ -1339,6 +1671,9 @@ class AplicativoGUI(tk.Tk):
         self.spin_timeout.configure(state=estado)
         for caixa in (self.chk_segundo_plano, self.chk_debug):
             caixa.configure(state=estado)
+
+        if not executando:
+            self._atualizar_botoes_selecao()
 
     def _limpar_resultados(self) -> None:
         for item in self.arvore.get_children():
@@ -1363,19 +1698,65 @@ class AplicativoGUI(tk.Tk):
                     self._registrar(texto, tag)
                 elif tipo == "progresso":
                     feito, total = conteudo
-                    self.progresso.configure(maximum=total, value=feito)
-                    self.lbl_status.configure(
-                        text=f"Extraindo {feito} de {total} processo(s)…"
+                    self._mostrar_progresso(
+                        feito, total, f"Extraindo {feito} de {total} processo(s)…"
                     )
                 elif tipo == "progresso_busca":
                     feito, total = conteudo
-                    self.progresso.configure(maximum=total, value=feito)
-                    self.lbl_status.configure(
-                        text=f"Consultando editais: {feito} de {total} combinação(ões)…"
+                    self._mostrar_progresso(
+                        feito,
+                        total,
+                        f"Consultando editais: {feito} de {total} combinação(ões)…",
                     )
+                elif tipo == "datas_total":
+                    geracao, total = conteudo
+                    if geracao == self._geracao_busca and not self._em_execucao:
+                        self.lbl_status.configure(
+                            text=f"Carregando fim das propostas (0 de {total})…"
+                        )
+                elif tipo == "data_edital":
+                    geracao, indice, data = conteudo
+                    if geracao != self._geracao_busca:
+                        continue
+                    if 0 <= indice < len(self._editais):
+                        self._editais[indice] = replace(
+                            self._editais[indice], fim_propostas=data
+                        )
+                        if data is None:
+                            self._datas_tentadas.add(indice)
+                        else:
+                            self._datas_tentadas.discard(indice)
+                        iid = str(indice)
+                        if self.tree_editais.exists(iid):
+                            self.tree_editais.item(
+                                iid,
+                                values=self._valores_edital(
+                                    indice, self._editais[indice]
+                                ),
+                            )
+                elif tipo == "datas_progresso":
+                    geracao, feito, total = conteudo
+                    if geracao == self._geracao_busca and not self._em_execucao:
+                        self.lbl_status.configure(
+                            text=f"Carregando fim das propostas "
+                            f"({feito} de {total})…"
+                        )
+                elif tipo == "datas_fim":
+                    geracao, carregadas = conteudo
+                    if geracao == self._geracao_busca and not self._em_execucao:
+                        if carregadas:
+                            self.lbl_status.configure(
+                                text=f"Fim de propostas carregado para "
+                                f"{carregadas} processo(s)."
+                            )
+                        else:
+                            self.lbl_status.configure(
+                                text="Não foi possível carregar o fim das propostas."
+                            )
                 elif tipo == "editais":
                     self._mostrar_editais(conteudo)
                 elif tipo == "busca_falhou":
+                    self._parar_indicador()
                     self._definir_execucao(False)
                     self.lbl_status.configure(text="A busca falhou.")
                     messagebox.showerror(
@@ -1385,19 +1766,34 @@ class AplicativoGUI(tk.Tk):
                 elif tipo == "fim":
                     self._finalizar(conteudo)
                 elif tipo == "fatal":
+                    self._parar_indicador()
                     self._definir_execucao(False)
                     self.lbl_status.configure(text="Falha inesperada.")
                     messagebox.showerror("BLL Compras", f"Falha inesperada:\n\n{conteudo}")
         except queue.Empty:
             pass
-
-        self.after(150, self._processar_fila)
+        except Exception:  # noqa: BLE001
+            logger.exception("Falha ao processar a fila da interface.")
+        finally:
+            self.after(150, self._processar_fila)
 
     def _finalizar(self, resultados: list[ResultadoExecucao]) -> None:
+        self._parar_indicador()
         self._definir_execucao(False)
 
         sucessos = [r for r in resultados if r.arquivo is not None]
         falhas = [r for r in resultados if r.erro is not None]
+
+        # Dentro da mesma busca, não deixa o mesmo processo ser extraído de novo.
+        for resultado in sucessos:
+            if resultado.processo is not None:
+                self._extraidos_busca.add(
+                    chave_processo(
+                        resultado.processo.promotor,
+                        resultado.processo.numero_edital,
+                        resultado.url,
+                    )
+                )
 
         for indice, resultado in enumerate(resultados):
             if resultado.arquivo is not None:
@@ -1467,8 +1863,9 @@ class AplicativoGUI(tk.Tk):
                 "Veja os detalhes na lista de resultados.",
             )
 
-        if sucessos:
-            self.progresso.configure(value=len(resultados))
+        self.progresso.configure(
+            maximum=max(len(resultados), 1), value=len(resultados)
+        )
 
     def _ao_fechar(self) -> None:
         if self._em_execucao and not messagebox.askyesno(
@@ -1476,12 +1873,23 @@ class AplicativoGUI(tk.Tk):
             "Há uma execução em andamento.\n\nDeseja realmente sair?",
         ):
             return
+        if self._spinner_apos is not None:
+            self._cancelar_spinner()
+        self._cancelar_datas.set()
         self._cancelar.set()
         self.destroy()
 
 
 def main(autoteste: bool = False) -> int:
     """Abre a janela. ``autoteste`` só é usado na validação do executável."""
+    if autoteste:
+        try:
+            validar_selenium()
+        except Exception:
+            logger.exception(
+                "Autoteste falhou: módulos do Selenium ausentes no executável."
+            )
+            return 1
     aplicativo = AplicativoGUI()
     if autoteste:
         aplicativo.after(800, aplicativo.destroy)

@@ -74,6 +74,15 @@ class ParseEditaisTests(unittest.TestCase):
         self.assertEqual(edital.disputa_texto, "")
         self.assertEqual(edital.lotes, 2)
 
+    def test_fim_das_propostas_formatado(self) -> None:
+        edital = Edital(
+            url="https://bllcompras.com/Process/ProcessView?param1=x",
+            fim_propostas=datetime(2026, 11, 24, 7, 0),
+        )
+
+        self.assertEqual(edital.fim_propostas_texto, "24/11/2026 07:00")
+        self.assertEqual(Edital(url="https://x").fim_propostas_texto, "")
+
 
 class JuntarEditaisTests(unittest.TestCase):
     def test_remove_repetidos_e_ordena_por_disputa(self) -> None:

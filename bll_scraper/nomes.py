@@ -34,21 +34,49 @@ def data_disputa(processo: Processo) -> datetime:
     return processo.extraido_em
 
 
-def nome_pasta_processo(processo: Processo) -> str:
-    """Codinome da pasta: ``MUNICÍPIO - Nº DO PROCESSO - AAAA-MM-DD``."""
+def prefixo_pasta_processo(processo: Processo) -> str:
+    """Parte estável do nome da pasta: ``PROMOTOR - NÚMERO`` (sem a data)."""
     promotor = limpar_nome(processo.promotor, 60, "SEM_PROMOTOR")
     numero = ""
     for chave in CAMPOS_NUMERO:
         numero = limpar_nome(processo.campos.get(chave), 40, "")
         if numero:
             break
-    numero = numero or "SEM_NUMERO"
-    return f"{promotor} - {numero} - {data_disputa(processo):%Y-%m-%d}"
+    return f"{promotor} - {numero or 'SEM_NUMERO'}"
+
+
+def nome_pasta_processo(processo: Processo) -> str:
+    """Codinome da pasta: ``MUNICÍPIO - Nº DO PROCESSO - AAAA-MM-DD``."""
+    return f"{prefixo_pasta_processo(processo)} - {data_disputa(processo):%Y-%m-%d}"
 
 
 def pasta_do_processo(processo: Processo, pasta_base: str | Path) -> Path:
-    """Pasta exclusiva do processo dentro da pasta de saída escolhida."""
-    return Path(pasta_base) / nome_pasta_processo(processo)
+    """Pasta exclusiva do processo dentro da pasta de saída escolhida.
+
+    Se já existir uma pasta do mesmo processo (mesmo promotor e número), ela é
+    reaproveitada mesmo que a data no nome tenha mudado. Isso evita pastas
+    repetidas quando o site altera a data da disputa entre extrações.
+    """
+    base = Path(pasta_base)
+    prefixo = prefixo_pasta_processo(processo)
+    if not prefixo.endswith("SEM_NUMERO"):
+        alvo = prefixo.casefold()
+        try:
+            candidatas = [
+                pasta
+                for pasta in base.iterdir()
+                if pasta.is_dir()
+                and (
+                    pasta.name.casefold() == alvo
+                    or pasta.name.casefold().startswith(alvo + " - ")
+                )
+            ]
+        except OSError:
+            candidatas = []
+        if candidatas:
+            # O sufixo AAAA-MM-DD ordena cronologicamente; fica com o mais novo.
+            return sorted(candidatas, key=lambda pasta: pasta.name)[-1]
+    return base / nome_pasta_processo(processo)
 
 
 def pasta_do_programa() -> Path:

@@ -9,6 +9,34 @@ A diferença é que agora o código está organizado, testável e menos dependen
 de XPaths absolutos (aqueles `/html/body/div[2]/...`, que quebravam a cada
 pequena mudança de layout).
 
+## Novidades das versões 2.6.0, 2.7.0 e 2.7.1
+
+- **Sem pastas repetidas**: ao extrair de novo, o programa reaproveita a pasta
+  do mesmo processo (promotor + número), mesmo que a data da disputa tenha
+  mudado. Dentro da mesma busca, um processo já extraído não é extraído outra
+  vez.
+- **Instalador limpa a versão anterior**: antes de copiar os arquivos novos,
+  remove a instalação antiga em `%LOCALAPPDATA%\Programs\BLL Compras`. As
+  planilhas em `Documentos\BLL Compras` são preservadas.
+- **Barra de carregamento estável**: a espiral reaproveita o mesmo desenho e a
+  fila da interface sempre continua sendo processada, mesmo se um evento
+  falhar.
+- **Fim das propostas no painel**: a busca agora mostra a coluna
+  **Fim propostas**. A data vem do `ProcessInformation` e é carregada em
+  segundo plano (4 consultas por vez), com cache no `bll_historico.json` para
+  as próximas buscas. Enquanto carrega aparece `…`; se o site não informar,
+  fica `—`.
+- **Indicador de carregamento**: a barra fica animada e uma espiral aparece no
+  rodapé enquanto a busca ou a extração ainda não informou o progresso real.
+- **Limpeza de processos antigos**: na aba **Planilhas geradas**, o botão
+  **Limpar antigas (15 dias)** move para a Lixeira as pastas cujo
+  `FIM REC. PROPOSTA` passou de 15 dias. Sem `processo.json`, usa a data no fim
+  do nome da pasta; pastas sem data são ignoradas. Sempre pede confirmação e
+  mostra o que será removido.
+- **Seleção mais clara**: **Extrair selecionados** e **Gerar documentos…** só
+  ficam ativos quando há uma linha selecionada.
+- **Atalhos**: `F5` busca editais; `Esc` interrompe a execução em andamento.
+
 ## O que o programa gera
 
 Um arquivo `Licitacao_<PROMOTOR>_<Nº EDITAL>_<data>.xlsx` com três abas.
@@ -49,7 +77,7 @@ Na aba **Licitação**:
 ## Estrutura da pasta
 
 ```
-BLL Scraper/
+bll-compras-scraper/
 ├── interface.bat              # abre a interface gráfica (duplo clique)
 ├── interface.py               # programa da interface gráfica
 ├── scrape.py                  # programa principal (linha de comando)
@@ -61,6 +89,7 @@ BLL Scraper/
 │   ├── scraper.py             # Selenium: abrir página, clicar em lotes/itens
 │   ├── execucao.py            # fluxo de extração usado pela CLI e pela interface
 │   ├── nomes.py               # nomes de pastas/arquivos e pasta de saída
+│   ├── limpeza.py             # processos antigos e envio para a Lixeira
 │   ├── excel.py               # geração da planilha
 │   ├── gui.py                 # janela em Tkinter
 │   └── __init__.py
@@ -68,7 +97,10 @@ BLL Scraper/
 │   ├── test_parsing.py
 │   ├── test_excel.py
 │   ├── test_execucao.py
-│   └── test_nomes.py
+│   ├── test_nomes.py
+│   ├── test_empacotamento.py
+│   ├── test_limpeza.py
+│   └── ... (demais testes)
 ├── recursos/
 │   ├── bll.ico                # ícone do programa/instalador
 │   ├── bll.png
@@ -93,11 +125,16 @@ gerar_instalador.bat
 O script usa o Python do `.venv`, instala o PyInstaller dentro dele (sem mexer
 no Python global), gera `dist\BLL Compras\BLL Compras.exe`, testa o executável e
 compila o instalador em
-`dist\Instalador BLL Compras 2.5.0.exe`.
+`dist\Instalador BLL Compras 2.7.1.exe`.
 
 O executável é **onedir** (pasta com `BLL Compras.exe` e `_internal`), o que
 inicia mais rápido que um `.exe` único e facilita o instalador. O `selenium-manager`
 vai junto, então não é preciso baixar o ChromeDriver à parte.
+
+O script também grava `dist\Instalador BLL Compras <versão>.exe.sha256`, com o
+SHA-256 usado nas Releases. O autoteste do executável verifica inclusive os
+módulos do Selenium carregados sob demanda — se o PyInstaller deixar algum de
+fora, o build falha antes de gerar o instalador.
 
 Observações:
 
@@ -118,7 +155,7 @@ abaixo.
 
 ### Programa instalável (`.exe`) — recomendado para uso normal
 
-1. Rode **`Instalador BLL Compras 2.5.0.exe`**.
+1. Rode **`Instalador BLL Compras 2.7.1.exe`**.
 2. O programa é instalado em `%LOCALAPPDATA%\Programs\BLL Compras` (não pede
    senha de administrador) e cria atalhos na área de trabalho e no menu Iniciar.
 3. Abra pelo atalho **BLL Compras**.

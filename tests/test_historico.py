@@ -12,18 +12,25 @@ from bll_scraper.historico import (
     ARQUIVO,
     carregar,
     chave_processo,
+    preencher_datas,
     registrar_busca,
+    registrar_datas,
     registrar_planilha,
 )
 from bll_scraper.models import Processo
 
 
-def _edital(numero: str, promotor: str = "MUNICIPIO DE EXEMPLO") -> Edital:
+def _edital(
+    numero: str,
+    promotor: str = "MUNICIPIO DE EXEMPLO",
+    fim: datetime | None = None,
+) -> Edital:
     return Edital(
         url=f"https://bllcompras.com/Process/ProcessView?param1={numero}",
         promotor=promotor,
         numero=numero,
         disputa=datetime(2026, 11, 19, 10, 0),
+        fim_propostas=fim,
     )
 
 
@@ -94,6 +101,27 @@ class HistoricoTests(unittest.TestCase):
     def test_arquivo_invalido_nao_quebra(self) -> None:
         (self.pasta / ARQUIVO).write_text("{isso não é json", encoding="utf-8")
         self.assertEqual(carregar(self.pasta), {})
+
+    def test_guarda_e_reaproveita_o_fim_das_propostas(self) -> None:
+        fim = datetime(2026, 11, 24, 7, 0)
+        registrar_busca(self.pasta, [_edital("1/2026", fim=fim)])
+
+        registro = carregar(self.pasta)[chave_processo("MUNICIPIO DE EXEMPLO", "1/2026")]
+        self.assertEqual(registro["fim_propostas"], "2026-11-24T07:00")
+
+        # Numa nova busca o edital (mesmo sem a data) recebe a data do histórico.
+        preenchido = preencher_datas(self.pasta, [_edital("1/2026")])[0]
+        self.assertEqual(preenchido.fim_propostas, fim)
+
+    def test_registrar_datas_preenche_registros_existentes(self) -> None:
+        edital = _edital("1/2026")
+        registrar_busca(self.pasta, [edital])
+        fim = datetime(2026, 12, 1, 9, 30)
+
+        registrar_datas(self.pasta, {chave_processo(edital.promotor, edital.numero): fim})
+
+        preenchido = preencher_datas(self.pasta, [edital])[0]
+        self.assertEqual(preenchido.fim_propostas, fim)
 
 
 if __name__ == "__main__":

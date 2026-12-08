@@ -5,7 +5,13 @@ Use ``gerar_instalador.bat`` (ou ``python -m PyInstaller bll_scraper.spec``).
 O resultado fica em ``dist/BLL Compras/``.
 """
 
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+
+# O Selenium 4.5x importa os drivers sob demanda (``webdriver.__getattr__``),
+# então a análise estática do PyInstaller não enxerga módulos como
+# ``selenium.webdriver.chrome.webdriver``. Sem esta lista o executável falhava
+# com "No module named 'selenium.webdriver.chrome.webdriver'" ao buscar editais.
+submodulos_selenium = collect_submodules("selenium")
 
 app = Analysis(
     ["interface.py"],
@@ -18,7 +24,7 @@ app = Analysis(
         # Inclui o selenium-manager (baixa/gerencia o ChromeDriver sozinho).
         *collect_data_files("selenium"),
     ],
-    hiddenimports=[],
+    hiddenimports=submodulos_selenium,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

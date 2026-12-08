@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable
@@ -53,6 +54,44 @@ def salvar(pasta: str | Path, registros: dict[str, dict]) -> None:
         logger.warning("Não foi possível salvar o histórico de buscas: %s", exc)
 
 
+def _data_iso(valor: object) -> datetime | None:
+    if not isinstance(valor, str) or not valor:
+        return None
+    try:
+        return datetime.fromisoformat(valor)
+    except ValueError:
+        return None
+
+
+def preencher_datas(
+    pasta: str | Path, editais: Iterable[Edital]
+) -> list[Edital]:
+    """Preenche ``fim_propostas`` com as datas já vistas em buscas anteriores."""
+    registros = carregar(pasta)
+    preenchidos: list[Edital] = []
+    for edital in editais:
+        registro = registros.get(chave_edital(edital)) or {}
+        data = _data_iso(registro.get("fim_propostas"))
+        preenchidos.append(
+            replace(edital, fim_propostas=data) if data else edital
+        )
+    return preenchidos
+
+
+def registrar_datas(
+    pasta: str | Path, datas: dict[str, datetime]
+) -> None:
+    """Guarda as datas carregadas no painel para reutilizar nas próximas buscas."""
+    if not datas:
+        return
+    registros = carregar(pasta)
+    for chave, data in datas.items():
+        registros.setdefault(chave, {})["fim_propostas"] = data.isoformat(
+            timespec="minutes"
+        )
+    salvar(pasta, registros)
+
+
 def registrar_busca(
     pasta: str | Path, editais: Iterable[Edital]
 ) -> tuple[list[Edital], list[Edital]]:
@@ -83,6 +122,10 @@ def registrar_busca(
             registro["numero"] = edital.numero
 
         registro["disputa"] = edital.disputa_texto or registro.get("disputa", "")
+        if edital.fim_propostas:
+            registro["fim_propostas"] = edital.fim_propostas.isoformat(
+                timespec="minutes"
+            )
         registro["url"] = edital.url
         registro["visto_em"] = agora
 

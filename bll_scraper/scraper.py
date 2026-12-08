@@ -53,6 +53,20 @@ def url_de_processo(url: str) -> bool:
     )
 
 
+def validar_selenium() -> None:
+    """Força o import dos drivers que o Selenium carrega sob demanda.
+
+    O Selenium 4.5x resolve ``webdriver.Chrome`` por ``__getattr__`` +
+    ``importlib``; o PyInstaller não enxerga esse caminho na análise estática.
+    Se o módulo ficar de fora do executável, o erro só apareceria quando o
+    usuário clicasse em "Buscar editais". O ``--autoteste`` chama esta função
+    para falhar já na geração do instalador.
+    """
+    # Acessar os atributos dispara o mesmo import usado por abrir_navegador().
+    for atributo in ("Chrome", "ChromeOptions", "ChromeService"):
+        getattr(webdriver, atributo)
+
+
 def abrir_navegador(timeout: int = 45, headless: bool = True) -> webdriver.Chrome:
     """Inicia o Chrome já configurado (segundo plano por padrão).
 

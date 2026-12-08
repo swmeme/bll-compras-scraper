@@ -3,7 +3,7 @@
 ;   "C:\Users\<voce>\AppData\Local\Programs\Inno Setup 6\ISCC.exe" instalador.iss
 
 #define MeuApp "BLL Compras"
-#define MeuAppVersao "2.5.0"
+#define MeuAppVersao "2.7.1"
 #define MeuAppExe "BLL Compras.exe"
 #define PastaBuild "dist\BLL Compras"
 
@@ -41,6 +41,12 @@ Name: "desktopicon"; Description: "Criar atalho na área de trabalho"; GroupDesc
 
 [Files]
 Source: "{#PastaBuild}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+; Remove todo o conteúdo da instalação anterior antes de copiar a nova, para
+; não sobrar nenhum arquivo de versões antigas. As planilhas e documentos do
+; usuário ficam em Documentos\BLL Compras e não são tocados.
+Type: filesandordirs; Name: "{app}\*"
 
 [Icons]
 Name: "{group}\{#MeuApp}"; Filename: "{app}\{#MeuAppExe}"

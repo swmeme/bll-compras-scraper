@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -12,6 +13,7 @@ from bll_scraper.models import Processo
 from bll_scraper.nomes import (
     limpar_nome,
     nome_pasta_processo,
+    pasta_do_processo,
     pasta_do_programa,
     pasta_saida_padrao,
 )
@@ -85,6 +87,59 @@ class TestNomes(unittest.TestCase):
                 del sys.frozen  # type: ignore[attr-defined]
             else:
                 sys.frozen = original  # type: ignore[attr-defined]
+
+
+class TestPastaDoProcesso(unittest.TestCase):
+    def test_reaproveita_pasta_quando_a_data_muda(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            antigo = _processo(**{"INICIO DISPUTA": datetime(2025, 4, 24)})
+            novo = _processo(**{"INICIO DISPUTA": datetime(2025, 5, 2)})
+            existente = base / nome_pasta_processo(antigo)
+            existente.mkdir()
+
+            self.assertEqual(pasta_do_processo(novo, base), existente)
+
+    def test_reaproveita_sem_diferenciar_maiusculas(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            processo = _processo()
+            existente = base / nome_pasta_processo(processo).lower()
+            existente.mkdir()
+
+            self.assertEqual(pasta_do_processo(processo, base), existente)
+
+    def test_sem_pasta_existente_cria_com_a_data(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            processo = _processo()
+
+            self.assertEqual(
+                pasta_do_processo(processo, base),
+                base / nome_pasta_processo(processo),
+            )
+
+    def test_sem_numero_nao_reaproveita_pasta_de_outro_processo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            sem_numero = _processo(**{"Nº EDITAL": "", "Nº PROC. ADM.": ""})
+            outra = base / "MUNICIPIO DE EXEMPLO - SEM_NUMERO - 2025-01-01"
+            outra.mkdir()
+
+            esperado = base / nome_pasta_processo(sem_numero)
+            self.assertEqual(pasta_do_processo(sem_numero, base), esperado)
+            self.assertNotEqual(esperado, outra)
+
+    def test_duplicadas_escolhe_a_mais_recente(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            processo = _processo(**{"INICIO DISPUTA": datetime(2025, 6, 1)})
+            antiga = base / "MUNICIPIO DE EXEMPLO - PE-012 2025 - 2025-04-01"
+            recente = base / "MUNICIPIO DE EXEMPLO - PE-012 2025 - 2025-05-01"
+            antiga.mkdir()
+            recente.mkdir()
+
+            self.assertEqual(pasta_do_processo(processo, base), recente)
 
 
 if __name__ == "__main__":
