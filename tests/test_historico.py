@@ -10,12 +10,16 @@ from pathlib import Path
 from bll_scraper.editais import Edital
 from bll_scraper.historico import (
     ARQUIVO,
+    SITUACAO_IGNORADO,
     carregar,
     chave_processo,
+    contar_situacoes,
+    marcar_ignorado,
     preencher_datas,
     registrar_busca,
     registrar_datas,
     registrar_planilha,
+    situacoes_editais,
 )
 from bll_scraper.models import Processo
 
@@ -122,6 +126,74 @@ class HistoricoTests(unittest.TestCase):
 
         preenchido = preencher_datas(self.pasta, [edital])[0]
         self.assertEqual(preenchido.fim_propostas, fim)
+
+    def test_situacoes_novo_pendente_e_extraido(self) -> None:
+        novo = _edital("1/2026")
+        pendente = _edital("2/2026")
+        extraido = _edital("3/2026")
+        registrar_busca(self.pasta, [pendente, extraido])
+
+        arquivo = self.pasta / "Licitacao_3.xlsx"
+        arquivo.write_bytes(b"x")
+        processo = Processo(
+            url=extraido.url,
+            campos={"PROMOTOR": extraido.promotor, "Nº EDITAL": extraido.numero},
+        )
+        registrar_planilha(self.pasta, processo, arquivo)
+
+        situacoes = situacoes_editais(self.pasta, [novo, pendente, extraido])
+
+        self.assertEqual(
+            situacoes[chave_processo(novo.promotor, novo.numero)], "novo"
+        )
+        self.assertEqual(
+            situacoes[chave_processo(pendente.promotor, pendente.numero)],
+            "pendente",
+        )
+        self.assertEqual(
+            situacoes[chave_processo(extraido.promotor, extraido.numero)],
+            "extraido",
+        )
+        self.assertEqual(
+            contar_situacoes(situacoes),
+            {"novo": 1, "pendente": 1, "extraido": 1, "ignorado": 0},
+        )
+
+    def test_descartar_e_reativar_processo(self) -> None:
+        edital = _edital("1/2026")
+        registrar_busca(self.pasta, [edital])
+        chave = chave_processo(edital.promotor, edital.numero)
+
+        marcar_ignorado(self.pasta, chave, True)
+        self.assertEqual(
+            situacoes_editais(self.pasta, [edital])[chave],
+            SITUACAO_IGNORADO,
+        )
+
+        marcar_ignorado(self.pasta, chave, False)
+        self.assertEqual(
+            situacoes_editais(self.pasta, [edital])[chave],
+            "pendente",
+        )
+
+    def test_planilha_apagada_volta_a_pendente(self) -> None:
+        edital = _edital("1/2026")
+        registrar_busca(self.pasta, [edital])
+        arquivo = self.pasta / "Licitacao_1.xlsx"
+        arquivo.write_bytes(b"x")
+        processo = Processo(
+            url=edital.url,
+            campos={"PROMOTOR": edital.promotor, "Nº EDITAL": edital.numero},
+        )
+        registrar_planilha(self.pasta, processo, arquivo)
+        arquivo.unlink()
+
+        situacoes = situacoes_editais(self.pasta, [edital])
+
+        self.assertEqual(
+            situacoes[chave_processo(edital.promotor, edital.numero)],
+            "pendente",
+        )
 
 
 if __name__ == "__main__":

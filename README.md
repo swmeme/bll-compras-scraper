@@ -9,8 +9,35 @@ A diferença é que agora o código está organizado, testável e menos dependen
 de XPaths absolutos (aqueles `/html/body/div[2]/...`, que quebravam a cada
 pequena mudança de layout).
 
-## Novidades das versões 2.6.0, 2.7.0 e 2.7.1
+## Novidades das versões 2.6.0 a 2.8.0
 
+- **Novo visual com três temas**: navegação lateral com ícones, cartões e
+  botões arredondados, tipografia Segoe UI Variable. Escolha **Híbrido**,
+  **Light** ou **Glass** na barra lateral; a preferência fica salva. A troca de
+  tema reinicia o aplicativo para aplicar as cores em todos os widgets.
+- **Layout mais próximo do painel**: cards de resumo no topo, filtros
+  compactos, painel de opções recolhível, ações de seleção enxutas e menu com
+  ícones. A tabela ganhou mais espaço e cabe sem rolagem horizontal na janela
+  padrão.
+- **Situação e legenda dos processos**: cada linha mostra **Nova** (nunca
+  vista), **Pendente** (vista, mas sem planilha) ou **Extraída** (planilha no
+  disco). Há contadores acima da tabela, legenda, filtro por situação e o botão
+  **Selecionar não extraídos**.
+- **Resumo dos itens antes de baixar**: a coluna **Categorias** resume o objeto
+  (Informática, Mobiliário, Cozinha etc.). O botão **Ver resumo…** abre uma
+  janela com lotes, total de referência e categorias dos itens; se o processo
+  ainda não foi extraído, os itens são buscados no site sob demanda.
+- **Resumo antes de baixar**: o botão **Ver resumo…** abre os lotes com os
+  **itens detalhados** (descrição, unidade, quantidade e valor unitário), o
+  **fim do recebimento de propostas**, as categorias e o total de referência.
+  Dá para **baixar a planilha**, **descartar a licitação** da lista (com filtro
+  **Descartadas** para reativar) ou **abrir no site**. A coluna Categorias
+  resume o objeto, e o filtro de situação mostra só novas, pendentes,
+  extraídas ou descartadas.
+- **Controle do disco**: a aba **Planilhas geradas** lista as planilhas já
+  existentes na pasta ao abrir o app e permite **Remover planilha** (move a
+  pasta do processo para a Lixeira). O botão **Limpar antigas (15 dias)**
+  continua disponível.
 - **Sem pastas repetidas**: ao extrair de novo, o programa reaproveita a pasta
   do mesmo processo (promotor + número), mesmo que a data da disputa tenha
   mudado. Dentro da mesma busca, um processo já extraído não é extraído outra
@@ -18,16 +45,16 @@ pequena mudança de layout).
 - **Instalador limpa a versão anterior**: antes de copiar os arquivos novos,
   remove a instalação antiga em `%LOCALAPPDATA%\Programs\BLL Compras`. As
   planilhas em `Documentos\BLL Compras` são preservadas.
-- **Barra de carregamento estável**: a espiral reaproveita o mesmo desenho e a
-  fila da interface sempre continua sendo processada, mesmo se um evento
-  falhar.
+- **Anel de atividade**: a barra de progresso foi removida. Um anel gira
+  enquanto o app trabalha, preenche quando há progresso e vira check/xis no
+  fim, com cronômetro e status no cabeçalho.
 - **Fim das propostas no painel**: a busca agora mostra a coluna
   **Fim propostas**. A data vem do `ProcessInformation` e é carregada em
   segundo plano (4 consultas por vez), com cache no `bll_historico.json` para
   as próximas buscas. Enquanto carrega aparece `…`; se o site não informar,
   fica `—`.
-- **Indicador de carregamento**: a barra fica animada e uma espiral aparece no
-  rodapé enquanto a busca ou a extração ainda não informou o progresso real.
+- **Indicador de carregamento**: o rodapé mostra o anel e o tempo decorrido
+  enquanto a busca ou a extração ainda não informou o progresso real.
 - **Limpeza de processos antigos**: na aba **Planilhas geradas**, o botão
   **Limpar antigas (15 dias)** move para a Lixeira as pastas cujo
   `FIM REC. PROPOSTA` passou de 15 dias. Sem `processo.json`, usa a data no fim
@@ -90,6 +117,11 @@ bll-compras-scraper/
 │   ├── execucao.py            # fluxo de extração usado pela CLI e pela interface
 │   ├── nomes.py               # nomes de pastas/arquivos e pasta de saída
 │   ├── limpeza.py             # processos antigos e envio para a Lixeira
+│   ├── atividade.py           # anel de atividade e cronômetro
+│   ├── classificacao.py       # categorias do objeto/itens
+│   ├── resumo.py              # resumo de lotes e categorias
+│   ├── temas.py               # paletas Híbrido, Light e Glass
+│   ├── widgets.py             # cartões e botões arredondados
 │   ├── excel.py               # geração da planilha
 │   ├── gui.py                 # janela em Tkinter
 │   └── __init__.py
@@ -100,6 +132,9 @@ bll-compras-scraper/
 │   ├── test_nomes.py
 │   ├── test_empacotamento.py
 │   ├── test_limpeza.py
+│   ├── test_atividade.py
+│   ├── test_classificacao.py
+│   ├── test_resumo.py
 │   └── ... (demais testes)
 ├── recursos/
 │   ├── bll.ico                # ícone do programa/instalador
@@ -125,7 +160,7 @@ gerar_instalador.bat
 O script usa o Python do `.venv`, instala o PyInstaller dentro dele (sem mexer
 no Python global), gera `dist\BLL Compras\BLL Compras.exe`, testa o executável e
 compila o instalador em
-`dist\Instalador BLL Compras 2.7.1.exe`.
+`dist\Instalador BLL Compras 2.8.0.exe`.
 
 O executável é **onedir** (pasta com `BLL Compras.exe` e `_internal`), o que
 inicia mais rápido que um `.exe` único e facilita o instalador. O `selenium-manager`
@@ -155,7 +190,7 @@ abaixo.
 
 ### Programa instalável (`.exe`) — recomendado para uso normal
 
-1. Rode **`Instalador BLL Compras 2.7.1.exe`**.
+1. Rode **`Instalador BLL Compras 2.8.0.exe`**.
 2. O programa é instalado em `%LOCALAPPDATA%\Programs\BLL Compras` (não pede
    senha de administrador) e cria atalhos na área de trabalho e no menu Iniciar.
 3. Abra pelo atalho **BLL Compras**.

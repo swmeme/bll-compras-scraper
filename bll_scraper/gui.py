@@ -11,50 +11,126 @@ import json
 import logging
 import os
 import queue
+import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
+from .atividade import AnelAtividade, formatar_tempo, texto_progresso
+from .classificacao import resumo_rapido
 from .editais import Edital, buscar_editais, chave_edital
 from .empresa import Empresa, carregar as carregar_empresa, salvar as salvar_empresa
 from .execucao import abrir_arquivo, normalizar_urls, processar_urls
 from .historico import (
+    SITUACAO_EXTRAIDO,
+    SITUACAO_IGNORADO,
+    SITUACAO_NOVO,
+    SITUACAO_PENDENTE,
+    carregar as carregar_historico,
     chave_processo,
+    contar_situacoes,
+    marcar_ignorado,
     preencher_datas,
     registrar_busca,
     registrar_datas,
+    situacoes_editais,
 )
-from .http_extracao import data_fim_propostas
-from .limpeza import DIAS_PADRAO, limpar_antigas, selecionar_antigas
-from .models import ResultadoExecucao
+from .http_extracao import data_fim_propostas, extrair as extrair_processo
+from .limpeza import (
+    DIAS_PADRAO,
+    limpar_antigas,
+    mover_para_lixeira,
+    selecionar_antigas,
+)
+from .models import Processo, ResultadoExecucao
 from .nomes import pasta_saida_padrao
 from .opcoes import ATIVIDADES, ESTADOS
 from .processos import carregar as carregar_processo
+from .resumo import (
+    formatar_moeda,
+    formatar_quantidade,
+    resumir as resumir_processo,
+    texto_categorias,
+)
 from .scraper import url_de_processo, validar_selenium
+from .temas import Tema, obter as obter_tema
+from .widgets import Botao, Cartao, retangulo_arredondado
 from .documentos_gui import JanelaDocumentos
 
 logger = logging.getLogger("bll_scraper")
 
 TITULO = "BLL Compras — Extrator de Licitações"
-VERSAO = "2.7.1"
-COR_FUNDO = "#eef2f6"
+VERSAO = "2.8.0"
+FAMILIA_TEXTO = "Segoe UI Variable Text"
+FAMILIA_DISPLAY = "Segoe UI Variable Display"
+FAMILIA_SEMIBOLD = "Segoe UI Semibold"
+FAMILIA_PEQUENA = "Segoe UI Variable Small"
+COR_FUNDO = "#eef2f7"
 COR_CARTAO = "#ffffff"
-COR_BORDA = "#d9dee5"
-COR_TEXTO = "#1f2933"
-COR_TEXTO_SUAVE = "#5b6b7c"
-COR_PRIMARIA = "#1f4e78"
-COR_PRIMARIA_ATIVA = "#173d5e"
+COR_SUPERFICIE_2 = "#f7f9fc"
+COR_BORDA = "#dfe6ef"
+COR_TEXTO = "#17222d"
+COR_TEXTO_SUAVE = "#65758a"
+COR_PRIMARIA = "#1f5f99"
+COR_PRIMARIA_ATIVA = "#184a77"
+COR_ACENTO = "#1aa7c2"
 COR_AVISO = "#a15c00"
 COR_ERRO = "#b00020"
 COR_SUCESSO = "#1b6b2a"
-COR_NOVO = "#eaf5ee"
-COR_ZEBRA = "#f7f9fb"
-COR_LINHA_CONHECIDA = "#fdf1f1"
+COR_NOVO = "#eaf7ef"
+COR_ZEBRA = "#f7f9fc"
+COR_SELECAO = "#dce9f7"
+COR_LINHA_CONHECIDA = "#fff7e6"
+COR_SITUACAO_NOVA = "#eaf7ef"
+COR_SITUACAO_PENDENTE = "#fff7e6"
+COR_SITUACAO_EXTRAIDA = "#f7f9fc"
+COR_SIDEBAR = "#0e1a25"
+COR_SIDEBAR_TEXTO = "#f3f7fb"
+COR_SIDEBAR_SUAVE = "#93a6b7"
+COR_SIDEBAR_ATIVO = "#17344d"
+COR_SIDEBAR_BORDA = "#1b2a38"
+
+
+def _aplicar_tokens(tema: Tema) -> None:
+    """Copia o tema escolhido para os tokens usados na construção dos widgets."""
+    global COR_FUNDO, COR_CARTAO, COR_SUPERFICIE_2, COR_BORDA, COR_TEXTO
+    global COR_TEXTO_SUAVE, COR_PRIMARIA, COR_PRIMARIA_ATIVA, COR_ACENTO
+    global COR_AVISO, COR_ERRO, COR_SUCESSO, COR_NOVO, COR_ZEBRA, COR_SELECAO
+    global COR_LINHA_CONHECIDA, COR_SITUACAO_NOVA, COR_SITUACAO_PENDENTE
+    global COR_SITUACAO_EXTRAIDA, COR_SIDEBAR, COR_SIDEBAR_TEXTO
+    global COR_SIDEBAR_SUAVE, COR_SIDEBAR_ATIVO, COR_SIDEBAR_BORDA
+
+    COR_FUNDO = tema.fundo
+    COR_CARTAO = tema.superficie
+    COR_SUPERFICIE_2 = tema.superficie_2
+    COR_BORDA = tema.borda
+    COR_TEXTO = tema.texto
+    COR_TEXTO_SUAVE = tema.texto_suave
+    COR_PRIMARIA = tema.primaria
+    COR_PRIMARIA_ATIVA = tema.primaria_ativa
+    COR_ACENTO = tema.acento
+    COR_AVISO = tema.aviso
+    COR_ERRO = tema.erro
+    COR_SUCESSO = tema.sucesso
+    COR_NOVO = tema.nova
+    COR_ZEBRA = tema.zebra
+    COR_SELECAO = tema.selecao
+    COR_LINHA_CONHECIDA = tema.pendente
+    COR_SITUACAO_NOVA = tema.nova
+    COR_SITUACAO_PENDENTE = tema.pendente
+    COR_SITUACAO_EXTRAIDA = tema.extraida
+    COR_SIDEBAR = tema.sidebar
+    COR_SIDEBAR_TEXTO = tema.sidebar_texto
+    COR_SIDEBAR_SUAVE = tema.sidebar_suave
+    COR_SIDEBAR_ATIVO = tema.sidebar_ativo
+    COR_SIDEBAR_BORDA = tema.sidebar_borda
 
 TODAS_ATIVIDADES = "Todas as atividades"
 TODOS_ESTADOS = "Todos os estados"
@@ -113,15 +189,32 @@ def _caminho_recurso(nome: str) -> Path:
     return base / "recursos" / nome
 
 
+class _Navegacao:
+    """Fachada mínima para manter a API usada pelo restante da interface."""
+
+    def __init__(self, app: "AplicativoGUI") -> None:
+        self.app = app
+        self.rotulos: dict[object, str] = {}
+
+    def tab(self, frame: object, text: str) -> None:
+        self.rotulos[frame] = text
+        self.app._atualizar_nav()
+
+    def select(self, frame: object) -> None:
+        self.app._mostrar_aba(frame)
+
+
 class AplicativoGUI(tk.Tk):
     def __init__(self) -> None:
         self._escala = _habilitar_dpi()
         super().__init__()
         self.tk.call("tk", "scaling", 96.0 * self._escala / 72.0)
         self.title(TITULO)
-        self.minsize(self._px(900), self._px(560))
+        self.minsize(self._px(1000), self._px(540))
         self._definir_icone()
         self._config = _carregar_config()
+        self._tema = obter_tema(self._config.get("tema"))
+        _aplicar_tokens(self._tema)
         self._empresa = carregar_empresa()
         self._fila: "queue.Queue" = queue.Queue()
         self._cancelar = threading.Event()
@@ -130,9 +223,18 @@ class AplicativoGUI(tk.Tk):
         self._editais: list[Edital] = []
         self._novos_iids: list[str] = []
         self._pasta_atual: Path | None = None
-        self._spinner_apos: str | None = None
-        self._angulo_spinner = 0
-        self._barra_indeterminada = False
+        self._tempo_inicio: float | None = None
+        self._tempo_apos: str | None = None
+        self._status_texto = "Pronto para começar."
+        self._status_detalhe = "Escolha atividade e estado para buscar."
+        self._status_estado = "pronto"
+        self._situacoes: dict[str, str] = {}
+        self._categorias: dict[str, str] = {}
+        self._resumos: dict[str, Processo] = {}
+        self._aba_atual: object | None = None
+        self._nav_botoes: dict[object, Botao] = {}
+        self._log_linhas: list[tuple[str, str | None]] = []
+        self._resultados: list[ResultadoExecucao] = []
         self._cancelar_datas = threading.Event()
         self._geracao_busca = 0
         self._datas_tentadas: set[int] = set()
@@ -144,6 +246,7 @@ class AplicativoGUI(tk.Tk):
         self._centralizar()
         self.protocol("WM_DELETE_WINDOW", self._ao_fechar)
         self.after(150, self._processar_fila)
+        self.after(350, self._carregar_planilhas_existentes)
 
     # ------------------------------------------------------------- aparência
     def _definir_icone(self) -> None:
@@ -158,24 +261,89 @@ class AplicativoGUI(tk.Tk):
             estilo.theme_use("clam")
         self.configure(bg=COR_FUNDO)
 
+        try:
+            familias = set(tkfont.families(self))
+        except tk.TclError:
+            familias = set()
+
+        def escolher(*opcoes: str) -> str:
+            for opcao in opcoes:
+                if opcao in familias:
+                    return opcao
+            return "Segoe UI"
+
+        self._f_texto = escolher(FAMILIA_TEXTO, "Segoe UI")
+        self._f_display = escolher(FAMILIA_DISPLAY, "Segoe UI")
+        self._f_semibold = escolher(FAMILIA_SEMIBOLD, "Segoe UI Semibold", "Segoe UI")
+        self._f_pequena = escolher(FAMILIA_PEQUENA, self._f_texto)
+        fonte = self._f_texto
         estilo.configure("TFrame", background=COR_CARTAO)
+        estilo.configure("Conteudo.TFrame", background=COR_FUNDO)
+        estilo.configure("Cartao.TFrame", background=COR_CARTAO)
+        estilo.configure("Sidebar.TFrame", background=COR_SIDEBAR)
+
         estilo.configure(
-            "TLabel", background=COR_CARTAO, foreground=COR_TEXTO, font=("Segoe UI", 9)
-        )
-        estilo.configure("Dica.TLabel", foreground=COR_TEXTO_SUAVE, font=("Segoe UI", 8))
-        estilo.configure(
-            "Titulo.TLabel",
-            font=("Segoe UI", 15, "bold"),
-            foreground="#12283d",
+            "TLabel", background=COR_CARTAO, foreground=COR_TEXTO, font=(self._f_texto, 9)
         )
         estilo.configure(
-            "Subtitulo.TLabel", font=("Segoe UI", 9), foreground=COR_TEXTO_SUAVE
+            "Conteudo.TLabel",
+            background=COR_FUNDO,
+            foreground=COR_TEXTO,
+            font=(self._f_texto, 9),
         )
         estilo.configure(
-            "Versao.TLabel", font=("Segoe UI", 8), foreground=COR_TEXTO_SUAVE
+            "Pagina.TLabel",
+            background=COR_FUNDO,
+            foreground=COR_TEXTO,
+            font=(self._f_display, 16, "bold"),
         )
         estilo.configure(
-            "Status.TLabel", font=("Segoe UI", 9), foreground=COR_TEXTO
+            "PaginaSub.TLabel",
+            background=COR_FUNDO,
+            foreground=COR_TEXTO_SUAVE,
+            font=(self._f_texto, 9),
+        )
+        estilo.configure(
+            "Dica.TLabel",
+            background=COR_CARTAO,
+            foreground=COR_TEXTO_SUAVE,
+            font=(self._f_pequena, 8),
+        )
+        estilo.configure(
+            "DicaConteudo.TLabel",
+            background=COR_FUNDO,
+            foreground=COR_TEXTO_SUAVE,
+            font=(self._f_pequena, 8),
+        )
+        estilo.configure(
+            "Status.TLabel",
+            background=COR_CARTAO,
+            foreground=COR_TEXTO,
+            font=(self._f_semibold, 9),
+        )
+        estilo.configure(
+            "Versao.TLabel",
+            background=COR_CARTAO,
+            foreground=COR_TEXTO_SUAVE,
+            font=(self._f_pequena, 8),
+        )
+        estilo.configure(
+            "Sidebar.TLabel",
+            background=COR_SIDEBAR,
+            foreground=COR_SIDEBAR_TEXTO,
+            font=(self._f_texto, 9),
+        )
+        estilo.configure(
+            "SidebarTitulo.TLabel",
+            background=COR_SIDEBAR,
+            foreground=COR_SIDEBAR_TEXTO,
+            font=(self._f_display, 10, "bold"),
+        )
+        estilo.configure(
+            "SidebarDica.TLabel",
+            background=COR_SIDEBAR,
+            foreground=COR_SIDEBAR_SUAVE,
+            font=(self._f_pequena, 8),
         )
 
         estilo.configure(
@@ -191,26 +359,33 @@ class AplicativoGUI(tk.Tk):
             "Cartao.TLabelframe.Label",
             background=COR_CARTAO,
             foreground=COR_TEXTO,
-            font=("Segoe UI", 9, "bold"),
+            font=(self._f_semibold, 9),
         )
 
         estilo.configure(
-            "TNotebook",
-            background=COR_CARTAO,
+            "Nav.TButton",
+            background=COR_SIDEBAR,
+            foreground=COR_SIDEBAR_SUAVE,
             borderwidth=0,
-            tabmargins=(0, self._px(4), 0, 0),
-        )
-        estilo.configure(
-            "TNotebook.Tab",
-            background=COR_FUNDO,
-            foreground=COR_TEXTO_SUAVE,
-            padding=(self._px(12), self._px(6)),
-            font=("Segoe UI", 9),
+            relief="flat",
+            padding=(10, 8),
+            anchor="w",
+            font=(self._f_texto, 9),
         )
         estilo.map(
-            "TNotebook.Tab",
-            background=[("selected", COR_CARTAO)],
-            foreground=[("selected", COR_PRIMARIA)],
+            "Nav.TButton",
+            background=[("active", COR_SIDEBAR_ATIVO)],
+            foreground=[("active", COR_SIDEBAR_TEXTO)],
+        )
+        estilo.configure(
+            "NavAtivo.TButton",
+            background=COR_SIDEBAR_ATIVO,
+            foreground=COR_SIDEBAR_TEXTO,
+            borderwidth=0,
+            relief="flat",
+            padding=(10, 8),
+            anchor="w",
+            font=(self._f_semibold, 9),
         )
 
         estilo.configure(
@@ -221,13 +396,13 @@ class AplicativoGUI(tk.Tk):
             lightcolor=COR_PRIMARIA,
             darkcolor=COR_PRIMARIA,
             relief="flat",
-            padding=(self._px(16), self._px(8)),
-            font=("Segoe UI", 9, "bold"),
+            padding=(16, 8),
+            font=(self._f_semibold, 9),
         )
         estilo.map(
             "Primario.TButton",
-            background=[("active", COR_PRIMARIA_ATIVA), ("disabled", "#a9b5c2")],
-            foreground=[("disabled", "#f2f5f8")],
+            background=[("active", COR_PRIMARIA_ATIVA), ("disabled", "#8d99a8")],
+            foreground=[("disabled", "#eef2f6")],
         )
         estilo.configure(
             "Secundario.TButton",
@@ -238,12 +413,12 @@ class AplicativoGUI(tk.Tk):
             darkcolor=COR_BORDA,
             relief="solid",
             borderwidth=1,
-            padding=(self._px(12), self._px(6)),
+            padding=(12, 6),
         )
         estilo.map(
             "Secundario.TButton",
-            background=[("active", "#f1f5f9"), ("disabled", "#f6f8fa")],
-            foreground=[("disabled", "#9aa4b2")],
+            background=[("active", COR_SUPERFICIE_2), ("disabled", COR_SUPERFICIE_2)],
+            foreground=[("disabled", COR_TEXTO_SUAVE)],
         )
         estilo.configure(
             "Link.TButton",
@@ -252,86 +427,161 @@ class AplicativoGUI(tk.Tk):
             borderwidth=0,
             relief="flat",
             padding=(6, 2),
-            font=("Segoe UI", 9),
+            font=(self._f_texto, 9),
         )
-        estilo.map("Link.TButton", background=[("active", "#eef4fa")])
+        estilo.map("Link.TButton", background=[("active", COR_SUPERFICIE_2)])
 
         estilo.configure(
             "Treeview",
             background=COR_CARTAO,
             fieldbackground=COR_CARTAO,
             foreground=COR_TEXTO,
-            rowheight=self._altura_linha_tabela(),
+            rowheight=self._altura_linha_tabela() + 8,
             borderwidth=0,
-            font=("Segoe UI", 9),
+            font=(self._f_texto, 9),
         )
         estilo.configure(
             "Treeview.Heading",
-            background="#f4f7fa",
+            background=COR_SUPERFICIE_2,
             foreground=COR_TEXTO_SUAVE,
-            font=("Segoe UI", 9, "bold"),
+            font=(self._f_semibold, 8),
             relief="flat",
             borderwidth=0,
-            padding=(6, 6),
+            padding=(8, 7),
         )
-        estilo.map("Treeview.Heading", background=[("active", "#e9eef4")])
+        estilo.map("Treeview.Heading", background=[("active", COR_BORDA)])
         estilo.map(
             "Treeview",
-            background=[("selected", "#dce9f7")],
+            background=[("selected", COR_SELECAO)],
             foreground=[("selected", COR_TEXTO)],
         )
 
         estilo.configure(
             "TEntry",
-            fieldbackground=COR_CARTAO,
+            fieldbackground=COR_SUPERFICIE_2,
             bordercolor=COR_BORDA,
             lightcolor=COR_BORDA,
             darkcolor=COR_BORDA,
-            padding=4,
+            padding=5,
+            font=(self._f_texto, 9),
         )
         estilo.configure(
             "TCombobox",
-            fieldbackground=COR_CARTAO,
+            fieldbackground=COR_SUPERFICIE_2,
             background=COR_CARTAO,
             bordercolor=COR_BORDA,
             arrowcolor=COR_TEXTO_SUAVE,
-            padding=4,
+            padding=5,
+            font=(self._f_texto, 9),
         )
         estilo.map(
             "TCombobox",
-            fieldbackground=[("readonly", COR_CARTAO)],
+            fieldbackground=[("readonly", COR_SUPERFICIE_2)],
             bordercolor=[("focus", COR_PRIMARIA)],
         )
         estilo.configure(
             "TSpinbox",
-            fieldbackground=COR_CARTAO,
+            fieldbackground=COR_SUPERFICIE_2,
             bordercolor=COR_BORDA,
             arrowcolor=COR_TEXTO_SUAVE,
-            padding=4,
+            padding=5,
+            font=(self._f_texto, 9),
         )
-        estilo.configure("TCheckbutton", background=COR_CARTAO, font=("Segoe UI", 9))
-        estilo.map("TCheckbutton", background=[("active", COR_CARTAO)])
         estilo.configure(
-            "Barra.Horizontal.TProgressbar",
-            troughcolor="#e6ebf1",
-            background=COR_PRIMARIA,
-            bordercolor="#e6ebf1",
-            lightcolor=COR_PRIMARIA,
-            darkcolor=COR_PRIMARIA,
+            "TCheckbutton", background=COR_CARTAO, font=(self._f_texto, 9)
         )
+        estilo.map("TCheckbutton", background=[("active", COR_CARTAO)])
 
     def _px(self, valor: int) -> int:
         """Converte uma medida pensada para 100% na escala atual do Windows."""
         return int(round(valor * self._escala))
 
+    def _paleta_widgets(self) -> dict[str, str]:
+        return {
+            "branco": "#ffffff",
+            "fundo": COR_FUNDO,
+            "superficie": COR_CARTAO,
+            "superficie_2": COR_SUPERFICIE_2,
+            "borda": COR_BORDA,
+            "texto": COR_TEXTO,
+            "texto_suave": COR_TEXTO_SUAVE,
+            "primaria": COR_PRIMARIA,
+            "primaria_ativa": COR_PRIMARIA_ATIVA,
+            "acento": COR_ACENTO,
+            "aviso": COR_AVISO,
+            "erro": COR_ERRO,
+            "sucesso": COR_SUCESSO,
+            "sidebar": COR_SIDEBAR,
+            "sidebar_texto": COR_SIDEBAR_TEXTO,
+            "sidebar_suave": COR_SIDEBAR_SUAVE,
+            "sidebar_ativo": COR_SIDEBAR_ATIVO,
+        }
+
+    def _cartao(
+        self,
+        master: tk.Misc,
+        *,
+        altura: int | None = None,
+        padding: int = 12,
+        raio: int = 14,
+        superficie: str | None = None,
+        fundo: str | None = None,
+        borda: str | None = None,
+        **kwargs,
+    ) -> Cartao:
+        return Cartao(
+            master,
+            fundo=fundo or COR_FUNDO,
+            superficie=superficie or COR_CARTAO,
+            borda=borda or COR_BORDA,
+            raio=self._px(raio),
+            padding=self._px(padding),
+            altura=self._px(altura) if altura else None,
+            **kwargs,
+        )
+
+    def _botao(
+        self,
+        master: tk.Misc,
+        texto: str,
+        comando=None,
+        *,
+        estilo: str = "secundario",
+        fundo: str | None = None,
+        largura: int | None = None,
+        altura: int = 34,
+        raio: int = 9,
+        alinhamento: str = "center",
+        fonte: tuple | None = None,
+        padding: int = 14,
+        icone: str | None = None,
+        **kwargs,
+    ) -> Botao:
+        return Botao(
+            master,
+            texto,
+            comando,
+            estilo=estilo,
+            cores=self._paleta_widgets(),
+            fonte=fonte or (self._f_semibold, 9),
+            fundo=fundo or COR_CARTAO,
+            largura=self._px(largura) if largura else None,
+            altura=self._px(altura),
+            raio=self._px(raio),
+            alinhamento=alinhamento,
+            padding=self._px(padding),
+            icone=icone,
+            **kwargs,
+        )
+
     def _altura_linha_tabela(self) -> int:
         """Altura da linha conforme a fonte real (a escala do Windows varia)."""
-        fonte = tkfont.Font(self, family="Segoe UI", size=9)
+        fonte = tkfont.Font(self, family=self._f_texto, size=9)
         return max(24, fonte.metrics("linespace") + 8)
 
     def _centralizar(self) -> None:
         # A janela se ajusta à tela e à escala do Windows.
-        largura = min(self._px(1040), self.winfo_screenwidth() - self._px(40))
+        largura = min(self._px(1280), self.winfo_screenwidth() - self._px(40))
         altura = min(self._px(820), self.winfo_screenheight() - self._px(60))
         tela_l = self.winfo_screenwidth()
         tela_a = self.winfo_screenheight()
@@ -340,242 +590,728 @@ class AplicativoGUI(tk.Tk):
         self.geometry(f"{largura}x{altura}+{x}+{y}")
 
     def _construir(self) -> None:
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(1, weight=1)
+        self.columnconfigure(0, weight=0)
+        self.columnconfigure(1, weight=1)
+        self.rowconfigure(0, weight=1)
+        self._criar_sidebar()
+        self._criar_principal()
+
+    def _criar_sidebar(self) -> None:
+        largura = self._px(224)
+        self.sidebar = tk.Frame(self, bg=COR_SIDEBAR, width=largura)
+        self.sidebar.grid(row=0, column=0, sticky="ns")
+        self.sidebar.grid_propagate(False)
+        self.sidebar.columnconfigure(0, weight=1)
+        self.sidebar.rowconfigure(1, weight=1)
+
+        marca = tk.Frame(self.sidebar, bg=COR_SIDEBAR)
+        marca.grid(row=0, column=0, sticky="ew", padx=16, pady=(18, 24))
+        logo = tk.Canvas(
+            marca,
+            width=self._px(34),
+            height=self._px(34),
+            bg=COR_SIDEBAR,
+            highlightthickness=0,
+        )
+        logo.pack(side="left")
+        lado = self._px(34)
+        retangulo_arredondado(
+            logo,
+            0,
+            0,
+            lado,
+            lado,
+            self._px(8),
+            fill=COR_PRIMARIA,
+            outline="",
+        )
+        logo.create_text(
+            lado / 2,
+            lado / 2,
+            text="B",
+            fill="white",
+            font=(self._f_display, 12, "bold"),
+        )
+        textos = tk.Frame(marca, bg=COR_SIDEBAR)
+        textos.pack(side="left", padx=(10, 0))
+        tk.Label(
+            textos,
+            text="BLL Compras",
+            bg=COR_SIDEBAR,
+            fg=COR_SIDEBAR_TEXTO,
+            font=(self._f_semibold, 11),
+            anchor="w",
+        ).pack(anchor="w")
+        tk.Label(
+            textos,
+            text="Extrator de licitações",
+            bg=COR_SIDEBAR,
+            fg=COR_SIDEBAR_SUAVE,
+            font=(self._f_pequena, 8),
+            anchor="w",
+        ).pack(anchor="w")
+
+        self.nav_frame = tk.Frame(self.sidebar, bg=COR_SIDEBAR)
+        self.nav_frame.grid(row=1, column=0, sticky="new", padx=10)
+        tk.Label(
+            self.nav_frame,
+            text="NAVEGAÇÃO",
+            bg=COR_SIDEBAR,
+            fg=COR_SIDEBAR_SUAVE,
+            font=(self._f_semibold, 8),
+            anchor="w",
+        ).pack(fill="x", padx=8, pady=(0, 8))
+
+        rodape = tk.Frame(self.sidebar, bg=COR_SIDEBAR)
+        rodape.grid(row=2, column=0, sticky="sew", padx=14, pady=14)
+        tk.Label(
+            rodape,
+            text="TEMA",
+            bg=COR_SIDEBAR,
+            fg=COR_SIDEBAR_SUAVE,
+            font=(self._f_semibold, 8),
+            anchor="w",
+        ).pack(anchor="w", pady=(0, 6))
+        chips = tk.Frame(rodape, bg=COR_SIDEBAR)
+        chips.pack(anchor="w")
+        self.botoes_tema: dict[str, Botao] = {}
+        for nome in ("hibrido", "light", "glass"):
+            botao = self._botao(
+                chips,
+                obter_tema(nome).rotulo,
+                lambda n=nome: self._trocar_tema(n),
+                estilo="chip",
+                fundo=COR_SIDEBAR,
+                largura=58,
+                altura=24,
+                raio=12,
+                fonte=(self._f_semibold, 8),
+                padding=6,
+            )
+            botao.pack(side="left", padx=(0, 4))
+            self.botoes_tema[nome] = botao
+        self._atualizar_chips_tema()
+        tk.Label(
+            rodape,
+            text=f"v{VERSAO}",
+            bg=COR_SIDEBAR,
+            fg=COR_SIDEBAR_SUAVE,
+            font=(self._f_pequena, 8),
+            anchor="w",
+        ).pack(anchor="w", pady=(16, 0))
+
+    def _criar_principal(self) -> None:
+        self.principal = tk.Frame(self, bg=COR_FUNDO)
+        self.principal.grid(row=0, column=1, sticky="nsew")
+        self.principal.columnconfigure(0, weight=1)
+        self.principal.rowconfigure(1, weight=1)
 
         self._criar_cabecalho()
         self._criar_abas()
         self._criar_configuracoes()
-        self._criar_acoes()
-        self._criar_progresso()
+        self._criar_rodape()
 
     def _criar_cabecalho(self) -> None:
-        cabecalho = tk.Frame(
-            self, bg=COR_CARTAO, highlightbackground=COR_BORDA, highlightthickness=1
-        )
+        cabecalho = tk.Frame(self.principal, bg=COR_FUNDO)
         cabecalho.grid(
             row=0,
             column=0,
             sticky="ew",
-            padx=self._px(12),
-            pady=(self._px(12), self._px(6)),
+            padx=self._px(20),
+            pady=(self._px(16), self._px(8)),
         )
-        cabecalho.columnconfigure(2, weight=1)
+        cabecalho.columnconfigure(0, weight=1)
 
-        tk.Frame(cabecalho, bg=COR_PRIMARIA, width=4).grid(
-            row=0, column=0, sticky="ns", padx=(12, 10), pady=8
-        )
-        ttk.Label(cabecalho, text="BLL Compras", style="Titulo.TLabel").grid(
-            row=0, column=1, sticky="w", pady=8
-        )
-        ttk.Label(
+        self.lbl_pagina = tk.Label(
             cabecalho,
-            text="Extrator de licitações → planilha Excel",
-            style="Subtitulo.TLabel",
-        ).grid(row=0, column=2, sticky="w", padx=(12, 0))
-        ttk.Label(cabecalho, text=f"v{VERSAO}", style="Versao.TLabel").grid(
-            row=0, column=3, sticky="e", padx=14
+            text="Buscar editais",
+            bg=COR_FUNDO,
+            fg=COR_TEXTO,
+            font=(self._f_display, 16, "bold"),
+            anchor="w",
         )
+        self.lbl_pagina.grid(row=0, column=0, sticky="w")
+        self.lbl_pagina_sub = tk.Label(
+            cabecalho,
+            text="",
+            bg=COR_FUNDO,
+            fg=COR_TEXTO_SUAVE,
+            font=(self._f_texto, 9),
+            anchor="w",
+        )
+        self.lbl_pagina_sub.grid(row=1, column=0, sticky="w", pady=(3, 0))
+
+        self.pill = self._cartao(
+            cabecalho,
+            altura=28,
+            padding=6,
+            raio=14,
+            superficie=COR_SUPERFICIE_2,
+            fundo=COR_FUNDO,
+            width=self._px(120),
+        )
+        self.pill.grid(row=0, column=1, rowspan=2, sticky="e")
+        self.pill_dot = tk.Canvas(
+            self.pill.corpo,
+            width=self._px(8),
+            height=self._px(8),
+            bg=COR_SUPERFICIE_2,
+            highlightthickness=0,
+        )
+        self.pill_dot.pack(side="left", padx=(4, 6), pady=2)
+        lado = self._px(8)
+        self._ponto_pill = self.pill_dot.create_oval(
+            1, 1, lado - 1, lado - 1, fill=COR_TEXTO_SUAVE, outline=""
+        )
+        self.lbl_pill = tk.Label(
+            self.pill.corpo,
+            text="Pronto",
+            bg=COR_SUPERFICIE_2,
+            fg=COR_TEXTO_SUAVE,
+            font=(self._f_semibold, 8),
+        )
+        self.lbl_pill.pack(side="left", padx=(0, 6), pady=2)
 
     def _criar_abas(self) -> None:
-        """Abas principais: busca, links manuais, planilhas e detalhes."""
-        cartao = tk.Frame(
-            self, bg=COR_CARTAO, highlightbackground=COR_BORDA, highlightthickness=1
-        )
-        cartao.grid(
+        """Pilha de páginas controlada pela navegação lateral."""
+        self.conteudo = tk.Frame(self.principal, bg=COR_FUNDO)
+        self.conteudo.grid(
             row=1,
             column=0,
             sticky="nsew",
-            padx=self._px(12),
-            pady=(0, self._px(4)),
+            padx=self._px(20),
+            pady=0,
         )
-        cartao.columnconfigure(0, weight=1)
-        cartao.rowconfigure(0, weight=1)
+        self.conteudo.columnconfigure(0, weight=1)
+        self.conteudo.rowconfigure(0, weight=1)
 
-        self.abas = ttk.Notebook(cartao)
-        self.abas.grid(
-            row=0,
-            column=0,
-            sticky="nsew",
-            padx=self._px(8),
-            pady=(self._px(4), self._px(8)),
-        )
+        self.aba_busca = ttk.Frame(self.conteudo, style="Conteudo.TFrame")
+        self.aba_links = self._cartao(self.conteudo, padding=16, raio=14)
+        self.aba_planilhas = self._cartao(self.conteudo, padding=16, raio=14)
+        self.aba_empresa = self._cartao(self.conteudo, padding=16, raio=14)
+        self.aba_log = self._cartao(self.conteudo, padding=16, raio=14)
+        self._titulos_pagina = {
+            self.aba_busca: (
+                "Buscar editais",
+                "Filtre por atividade e estado, selecione os processos e extraia as planilhas.",
+            ),
+            self.aba_links: (
+                "Links manuais",
+                "Cole os links dos processos para extrair diretamente.",
+            ),
+            self.aba_planilhas: (
+                "Planilhas geradas",
+                "Abra, gere documentos ou limpe processos antigos.",
+            ),
+            self.aba_empresa: (
+                "Empresa",
+                "Dados fixos usados na proposta e nas declarações.",
+            ),
+            self.aba_log: (
+                "Detalhes",
+                "Acompanhe o log da busca e da extração.",
+            ),
+        }
+        for aba in self._titulos_pagina:
+            aba.grid(row=0, column=0, sticky="nsew")
 
-        self.aba_busca = ttk.Frame(self.abas, padding=8)
-        self.aba_links = ttk.Frame(self.abas, padding=8)
-        self.aba_planilhas = ttk.Frame(self.abas, padding=8)
-        self.aba_empresa = ttk.Frame(self.abas, padding=8)
-        self.aba_log = ttk.Frame(self.abas, padding=8)
-
-        for aba, titulo in (
-            (self.aba_busca, "Buscar editais"),
-            (self.aba_links, "Links manuais"),
-            (self.aba_planilhas, "Planilhas geradas"),
-            (self.aba_empresa, "Empresa"),
-            (self.aba_log, "Detalhes"),
-        ):
-            self.abas.add(aba, text=titulo)
+        self.abas = _Navegacao(self)
+        self._aba_atual = self.aba_busca
+        self._criar_navegacao()
 
         self._montar_aba_busca()
         self._montar_aba_links()
         self._montar_aba_planilhas()
         self._montar_aba_empresa()
         self._montar_aba_log()
+        self._mostrar_aba(self.aba_busca)
+
+    def _criar_navegacao(self) -> None:
+        for frame, titulo, icone in (
+            (self.aba_busca, "Buscar editais", "busca"),
+            (self.aba_links, "Links manuais", "links"),
+            (self.aba_planilhas, "Planilhas geradas", "planilhas"),
+            (self.aba_empresa, "Empresa", "empresa"),
+            (self.aba_log, "Detalhes", "detalhes"),
+        ):
+            botao = self._botao(
+                self.nav_frame,
+                titulo,
+                lambda f=frame: self._mostrar_aba(f),
+                estilo="nav",
+                fundo=COR_SIDEBAR,
+                largura=190,
+                altura=34,
+                raio=9,
+                alinhamento="w",
+                fonte=(self._f_texto, 9),
+                padding=10,
+                icone=icone,
+            )
+            botao.pack(anchor="w", pady=1)
+            self._nav_botoes[frame] = botao
+            self.abas.rotulos[frame] = titulo
+
+    def _atualizar_nav(self) -> None:
+        if not self._nav_botoes:
+            return
+        for frame, botao in self._nav_botoes.items():
+            botao.configure(
+                text=self.abas.rotulos.get(frame, botao.cget("text")),
+                style=(
+                    "nav_ativo"
+                    if frame is self._aba_atual
+                    else "nav"
+                ),
+            )
+
+    def _mostrar_aba(self, frame: object) -> None:
+        self._aba_atual = frame
+        frame.tkraise()
+        self._atualizar_nav()
+        titulo, subtitulo = self._titulos_pagina.get(
+            frame, ("BLL Compras", "")
+        )
+        self.lbl_pagina.configure(text=titulo)
+        self.lbl_pagina_sub.configure(text=subtitulo)
+
+    def _atualizar_chips_tema(self) -> None:
+        for nome, botao in self.botoes_tema.items():
+            ativo = nome == self._tema.nome
+            botao.configure(style="chip_ativo" if ativo else "chip")
+
+    def _trocar_tema(self, nome: str) -> None:
+        tema = obter_tema(nome)
+        if tema.nome == self._tema.nome:
+            return
+        if self._em_execucao:
+            messagebox.showwarning(
+                "Tema",
+                "Termine ou pare a execução atual antes de trocar o tema.",
+            )
+            return
+        if not messagebox.askyesno(
+            "Tema",
+            f"Aplicar o tema {tema.rotulo}?\n\n"
+            "O aplicativo será reiniciado para aplicar as novas cores.",
+        ):
+            return
+        self._tema = tema
+        self._config["tema"] = tema.nome
+        self._salvar_config()
+        self._reiniciar()
+
+    def _reiniciar(self) -> None:
+        self._cancelar.set()
+        self._cancelar_datas.set()
+        try:
+            if getattr(sys, "frozen", False):
+                args = [sys.executable]
+                pasta = Path(sys.executable).resolve().parent
+            else:
+                args = [sys.executable, *sys.argv]
+                pasta = Path(sys.argv[0]).resolve().parent
+            subprocess.Popen(args, cwd=str(pasta))
+        except OSError as exc:
+            messagebox.showerror(
+                "Tema", f"Não foi possível reiniciar o aplicativo:\n\n{exc}"
+            )
+            return
+        self.destroy()
+
+    def _definir_status_geral(self, estado: str, texto: str | None = None) -> None:
+        cores = {
+            "pronto": (COR_TEXTO_SUAVE, "Pronto"),
+            "trabalhando": (COR_ACENTO, "Trabalhando"),
+            "ok": (COR_SUCESSO, "Concluído"),
+            "erro": (COR_ERRO, "Erro"),
+        }
+        cor, rotulo = cores.get(estado, cores["pronto"])
+        if hasattr(self, "pill_dot"):
+            self.pill_dot.itemconfigure(self._ponto_pill, fill=cor)
+            self.lbl_pill.configure(text=texto or rotulo, fg=cor)
 
     def _montar_aba_busca(self) -> None:
-        """Filtros de atividade/estado e a lista de editais encontrados."""
+        """Filtros, cartões de resumo, ações e lista de editais."""
         aba = self.aba_busca
         aba.columnconfigure(0, weight=1)
-        aba.rowconfigure(4, weight=1)
+        aba.rowconfigure(3, weight=1)
 
-        # Aviso interno de licitações novas; só aparece depois de uma busca.
-        self.notificacao = tk.Frame(
-            aba,
-            bg=COR_NOVO,
-            highlightbackground=COR_SUCESSO,
-            highlightthickness=1,
+        self.cartao_filtros = self._cartao(
+            aba, altura=82, padding=12, raio=14
         )
-        self.notificacao.columnconfigure(0, weight=1)
-        self.lbl_notificacao = tk.Label(
-            self.notificacao,
-            text="",
-            bg=COR_NOVO,
-            fg=COR_SUCESSO,
-            anchor="w",
-            justify="left",
-            padx=8,
-            pady=6,
-        )
-        self.lbl_notificacao.grid(row=0, column=0, sticky="ew")
-        self.btn_novos = ttk.Button(
-            self.notificacao,
-            text="Selecionar novas",
-            style="Secundario.TButton",
-            command=self._selecionar_novos,
-        )
-        self.btn_novos.grid(row=0, column=1, padx=8, pady=4)
-        self.notificacao.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
-        self.notificacao.grid_remove()
-
-        filtros = ttk.Frame(aba)
-        filtros.grid(row=1, column=0, columnspan=2, sticky="ew")
-        filtros.columnconfigure(1, weight=1)
+        self.cartao_filtros.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        filtros = self.cartao_filtros.corpo
+        filtros.columnconfigure(0, weight=1)
 
         self.var_atividade = tk.StringVar(value=TODAS_ATIVIDADES)
         self.var_estado = tk.StringVar(value=TODOS_ESTADOS)
+        self.var_filtro_situacao = tk.StringVar(value="Todas")
 
-        ttk.Label(filtros, text="Atividade:").grid(row=0, column=0, sticky="w")
+        ttk.Label(filtros, text="ATIVIDADE", style="Dica.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 12)
+        )
         self.cmb_atividade = ttk.Combobox(
             filtros,
             textvariable=self.var_atividade,
             state="readonly",
             values=[TODAS_ATIVIDADES, *ATIVIDADES.values()],
         )
-        self.cmb_atividade.grid(row=0, column=1, sticky="ew", padx=(6, 14))
+        self.cmb_atividade.grid(
+            row=1, column=0, sticky="ew", padx=(0, 12), pady=(2, 0)
+        )
 
-        ttk.Label(filtros, text="Estado:").grid(row=0, column=2, sticky="w")
+        ttk.Label(filtros, text="ESTADO", style="Dica.TLabel").grid(
+            row=0, column=1, sticky="w"
+        )
         self.cmb_estado = ttk.Combobox(
             filtros,
             textvariable=self.var_estado,
             state="readonly",
-            width=16,
+            width=12,
             values=[TODOS_ESTADOS, *ESTADOS],
         )
-        self.cmb_estado.grid(row=0, column=3, sticky="w", padx=6)
-
-        self.btn_buscar = ttk.Button(
-            filtros,
-            text="Buscar editais",
-            style="Primario.TButton",
-            command=self._iniciar_busca,
+        self.cmb_estado.grid(
+            row=1, column=1, sticky="w", padx=(0, 12), pady=(2, 0)
         )
-        self.btn_buscar.grid(row=0, column=4, padx=(10, 0))
 
-        ttk.Label(
-            aba,
-            text=(
-                "O site exige atividade e estado. Em 'Todas as atividades' e "
-                "'Todos os estados' o programa consulta todas as combinações "
-                "e pode levar alguns minutos."
-            ),
-            style="Dica.TLabel",
-        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 8))
+        ttk.Label(filtros, text="SITUAÇÃO", style="Dica.TLabel").grid(
+            row=0, column=2, sticky="w"
+        )
+        self.cmb_situacao = ttk.Combobox(
+            filtros,
+            textvariable=self.var_filtro_situacao,
+            state="readonly",
+            width=13,
+            values=["Todas", "Novas", "Pendentes", "Extraídas", "Descartadas"],
+        )
+        self.cmb_situacao.grid(
+            row=1, column=2, sticky="w", padx=(0, 12), pady=(2, 0)
+        )
+        self.cmb_situacao.bind(
+            "<<ComboboxSelected>>", lambda _evento: self._render_editais()
+        )
 
-        botoes = ttk.Frame(aba)
-        botoes.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        self._botao(
+            filtros,
+            "Limpar filtros",
+            self._limpar_filtros,
+            estilo="link",
+            fundo=COR_CARTAO,
+            altura=26,
+            padding=4,
+            fonte=(self._f_texto, 9),
+        ).grid(row=0, column=3, rowspan=2, sticky="e", padx=(0, 8))
 
-        self.btn_selecionar_todos = ttk.Button(
-            botoes,
-            text="Selecionar todos",
-            style="Secundario.TButton",
-            command=self._selecionar_todos_editais,
+        self.btn_buscar = self._botao(
+            filtros,
+            "Buscar editais",
+            self._iniciar_busca,
+            estilo="primario",
+            fundo=COR_CARTAO,
+            altura=34,
+        )
+        self.btn_buscar.grid(
+            row=0, column=4, rowspan=2, sticky="e", pady=(6, 0)
+        )
+
+        # Cards de resumo, no lugar do banner antigo.
+        self.cards_resumo = tk.Frame(aba, bg=COR_FUNDO)
+        self.cards_resumo.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        for indice in range(4):
+            self.cards_resumo.columnconfigure(indice, weight=1)
+
+        self.card_valores: dict[str, tk.Label] = {}
+        for indice, (chave, rotulo, cor) in enumerate(
+            (
+                ("encontrados", "EDITAIS ENCONTRADOS", COR_PRIMARIA),
+                ("novos", "NOVOS NESTA BUSCA", COR_SUCESSO),
+                ("pendentes", "SEM PLANILHA", COR_AVISO),
+                ("extraidos", "EXTRAÍDOS", COR_ACENTO),
+            )
+        ):
+            card = self._cartao(
+                self.cards_resumo,
+                altura=64,
+                padding=10,
+                raio=12,
+            )
+            card.grid(
+                row=0,
+                column=indice,
+                sticky="ew",
+                padx=(0 if indice == 0 else 8, 0),
+            )
+            corpo = card.corpo
+            topo = tk.Frame(corpo, bg=COR_CARTAO)
+            topo.pack(fill="x")
+            tk.Label(
+                topo,
+                text="●",
+                bg=COR_CARTAO,
+                fg=cor,
+                font=(self._f_texto, 9),
+            ).pack(side="left")
+            tk.Label(
+                topo,
+                text=rotulo,
+                bg=COR_CARTAO,
+                fg=COR_TEXTO_SUAVE,
+                font=(self._f_semibold, 8),
+                anchor="w",
+            ).pack(side="left", padx=(4, 0))
+            valor = tk.Label(
+                corpo,
+                text="0",
+                bg=COR_CARTAO,
+                fg=COR_TEXTO,
+                font=(self._f_display, 16, "bold"),
+                anchor="w",
+            )
+            valor.pack(anchor="w", pady=(1, 0))
+            self.card_valores[chave] = valor
+
+        # Barra enxuta de seleção e ações.
+        barra = tk.Frame(aba, bg=COR_FUNDO)
+        barra.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+
+        self.btn_selecionar_todos = self._botao(
+            barra,
+            "Todos",
+            self._selecionar_todos_editais,
+            estilo="secundario",
+            fundo=COR_FUNDO,
+            altura=28,
+            padding=10,
+            fonte=(self._f_semibold, 8),
         )
         self.btn_selecionar_todos.pack(side="left")
 
-        self.btn_limpar_selecao = ttk.Button(
-            botoes,
-            text="Limpar seleção",
-            style="Secundario.TButton",
-            command=self._limpar_selecao_editais,
+        self.btn_limpar_selecao = self._botao(
+            barra,
+            "Limpar",
+            self._limpar_selecao_editais,
+            estilo="secundario",
+            fundo=COR_FUNDO,
+            altura=28,
+            padding=10,
+            fonte=(self._f_semibold, 8),
         )
         self.btn_limpar_selecao.pack(side="left", padx=(6, 0))
 
-        self.btn_extrair_editais = ttk.Button(
-            botoes,
-            text="Extrair selecionados",
-            style="Primario.TButton",
-            command=self._extrair_selecionados,
-            state="disabled",
+        self.btn_selecionar_pendentes = self._botao(
+            barra,
+            "Não extraídos",
+            self._selecionar_pendentes,
+            estilo="secundario",
+            fundo=COR_FUNDO,
+            altura=28,
+            padding=10,
+            fonte=(self._f_semibold, 8),
         )
-        self.btn_extrair_editais.pack(side="left", padx=(6, 0))
+        self.btn_selecionar_pendentes.pack(side="left", padx=(6, 0))
 
-        self.lbl_editais = ttk.Label(
-            botoes, text="Nenhuma busca realizada.", style="Dica.TLabel"
+        self.btn_novos = self._botao(
+            barra,
+            "Selecionar novas",
+            self._selecionar_novos,
+            estilo="secundario",
+            fundo=COR_FUNDO,
+            altura=28,
+            padding=10,
+            fonte=(self._f_semibold, 8),
         )
-        self.lbl_editais.pack(side="left", padx=(12, 0))
+        self.btn_novos.pack(side="left", padx=(6, 0))
 
-        colunas = ("promotor", "numero", "modalidade", "lotes", "disputa", "fim", "objeto")
+        self.btn_resumo = self._botao(
+            barra,
+            "Ver resumo…",
+            self._abrir_resumo,
+            estilo="secundario",
+            fundo=COR_FUNDO,
+            altura=28,
+            padding=10,
+            fonte=(self._f_semibold, 8),
+        )
+        self.btn_resumo.pack(side="right")
+
+        self.btn_extrair_editais = self._botao(
+            barra,
+            "Extrair selecionados",
+            self._extrair_selecionados,
+            estilo="primario",
+            fundo=COR_FUNDO,
+            altura=28,
+            padding=10,
+            fonte=(self._f_semibold, 8),
+        )
+        self.btn_extrair_editais.configure(state="disabled")
+        self.btn_extrair_editais.pack(side="right", padx=(0, 6))
+
+        self.quadro_editais = self._cartao(
+            aba,
+            padding=10,
+            raio=14,
+        )
+        self.quadro_editais.grid(row=3, column=0, sticky="nsew")
+        quadro = self.quadro_editais.corpo
+        quadro.columnconfigure(0, weight=1)
+        quadro.rowconfigure(1, weight=1)
+
+        cabecalho_tabela = tk.Frame(quadro, bg=COR_CARTAO)
+        cabecalho_tabela.grid(
+            row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6)
+        )
+        tk.Label(
+            cabecalho_tabela,
+            text="Licitações disponíveis",
+            bg=COR_CARTAO,
+            fg=COR_TEXTO,
+            font=(self._f_semibold, 10),
+            anchor="w",
+        ).pack(side="left")
+        self.lbl_editais = tk.Label(
+            cabecalho_tabela,
+            text="",
+            bg=COR_CARTAO,
+            fg=COR_TEXTO_SUAVE,
+            font=(self._f_pequena, 8),
+            anchor="e",
+        )
+        self.lbl_editais.pack(side="right")
+
+        colunas = (
+            "promotor",
+            "numero",
+            "modalidade",
+            "lotes",
+            "disputa",
+            "fim",
+            "situacao",
+            "categorias",
+            "objeto",
+        )
         self.tree_editais = ttk.Treeview(
-            aba, columns=colunas, show="headings", height=7, selectmode="extended"
+            quadro,
+            columns=colunas,
+            show="headings",
+            height=8,
+            selectmode="extended",
         )
-        # Larguras somadas cabem na janela padrão; a coluna "objeto" estica
-        # para ocupar a sobra e o restante rola na horizontal.
         titulos = {
-            "promotor": ("Promotor", 220),
-            "numero": ("Nº do processo", 120),
-            "modalidade": ("Modalidade", 115),
-            "lotes": ("Lotes", 50),
-            "disputa": ("Disputa", 110),
-            "fim": ("Fim propostas", 120),
-            "objeto": ("Objeto", 300),
+            "promotor": ("PROMOTOR", 165),
+            "numero": ("Nº DO PROCESSO", 95),
+            "modalidade": ("MODALIDADE", 85),
+            "lotes": ("LOTES", 36),
+            "disputa": ("DISPUTA", 92),
+            "fim": ("FIM PROPOSTAS", 95),
+            "situacao": ("SITUAÇÃO", 68),
+            "categorias": ("CATEGORIAS", 110),
+            "objeto": ("OBJETO", 180),
         }
         for coluna, (titulo, largura) in titulos.items():
-            self.tree_editais.heading(coluna, text=titulo)
+            self.tree_editais.heading(coluna, text=titulo, anchor="w")
             self.tree_editais.column(
-                coluna, width=self._px(largura), anchor="w", stretch=coluna == "objeto"
+                coluna,
+                width=self._px(largura),
+                anchor="w",
+                stretch=coluna == "objeto",
             )
-        # Processos que já apareceram em buscas anteriores ficam em vermelho.
+        self.tree_editais.tag_configure("novo", background=COR_SITUACAO_NOVA)
         self.tree_editais.tag_configure(
-            "conhecido", foreground=COR_ERRO, background=COR_LINHA_CONHECIDA
+            "pendente", background=COR_SITUACAO_PENDENTE
         )
-        self.tree_editais.tag_configure("zebra", background=COR_ZEBRA)
-        self.tree_editais.grid(row=4, column=0, sticky="nsew")
+        self.tree_editais.tag_configure(
+            "extraido", background=COR_SITUACAO_EXTRAIDA
+        )
+        self.tree_editais.tag_configure(
+            "ignorado", background=COR_SUPERFICIE_2, foreground=COR_TEXTO_SUAVE
+        )
+        self.tree_editais.grid(row=1, column=0, sticky="nsew")
         self.tree_editais.bind("<Double-1>", self._abrir_edital)
-        self.tree_editais.bind("<<TreeviewSelect>>", self._atualizar_botoes_selecao)
-
-        rolagem = ttk.Scrollbar(aba, orient="vertical", command=self.tree_editais.yview)
-        rolagem.grid(row=4, column=1, sticky="ns")
-        rolagem_h = ttk.Scrollbar(
-            aba, orient="horizontal", command=self.tree_editais.xview
+        self.tree_editais.bind(
+            "<<TreeviewSelect>>", self._atualizar_botoes_selecao
         )
-        rolagem_h.grid(row=5, column=0, columnspan=2, sticky="ew")
+
+        rolagem = ttk.Scrollbar(
+            quadro, orient="vertical", command=self.tree_editais.yview
+        )
+        rolagem.grid(row=1, column=1, sticky="ns")
+        rolagem_h = ttk.Scrollbar(
+            quadro,
+            orient="horizontal",
+            command=self.tree_editais.xview,
+        )
+        rolagem_h.grid(row=2, column=0, sticky="ew")
         self.tree_editais.configure(
             yscrollcommand=rolagem.set, xscrollcommand=rolagem_h.set
         )
 
+        self.vazio_editais = self._criar_estado_vazio(
+            quadro,
+            "Nenhuma busca ainda",
+            "Escolha atividade e estado e clique em Buscar editais.",
+        )
+        self._mostrar_vazio_editais(True)
+
+    def _limpar_filtros(self) -> None:
+        self.var_atividade.set(TODAS_ATIVIDADES)
+        self.var_estado.set(TODOS_ESTADOS)
+        self.var_filtro_situacao.set("Todas")
+        self._render_editais()
+
+    def _criar_estado_vazio(
+        self, pai: tk.Misc, titulo: str, detalhe: str
+    ) -> tk.Frame:
+        """Bloco central para quando a tabela está vazia."""
+        quadro = tk.Frame(pai, bg=COR_CARTAO)
+        tk.Label(
+            quadro,
+            text="○",
+            bg=COR_CARTAO,
+            fg=COR_BORDA,
+            font=(self._f_display, 24),
+        ).pack()
+        titulo_lbl = tk.Label(
+            quadro,
+            text=titulo,
+            bg=COR_CARTAO,
+            fg=COR_TEXTO,
+            font=(self._f_semibold, 10),
+        )
+        titulo_lbl.pack(pady=(2, 2))
+        detalhe_lbl = tk.Label(
+            quadro,
+            text=detalhe,
+            bg=COR_CARTAO,
+            fg=COR_TEXTO_SUAVE,
+            font=(self._f_pequena, 8),
+            wraplength=self._px(340),
+            justify="center",
+        )
+        detalhe_lbl.pack()
+        quadro.titulo = titulo_lbl  # type: ignore[attr-defined]
+        quadro.detalhe = detalhe_lbl  # type: ignore[attr-defined]
+        return quadro
+
+    def _mostrar_vazio_editais(
+        self, mostrar: bool, titulo: str | None = None, detalhe: str | None = None
+    ) -> None:
+        if not hasattr(self, "vazio_editais"):
+            return
+        if titulo:
+            self.vazio_editais.titulo.configure(text=titulo)  # type: ignore[attr-defined]
+        if detalhe:
+            self.vazio_editais.detalhe.configure(text=detalhe)  # type: ignore[attr-defined]
+        if mostrar:
+            self.vazio_editais.place(relx=0.5, rely=0.5, anchor="center")
+            self.vazio_editais.lift()
+        else:
+            self.vazio_editais.place_forget()
+
     def _montar_aba_links(self) -> None:
         """Alternativa à busca: colar os links manualmente."""
-        aba = self.aba_links
+        aba = self.aba_links.corpo
         aba.columnconfigure(0, weight=1)
         aba.rowconfigure(1, weight=1)
 
@@ -587,17 +1323,21 @@ class AplicativoGUI(tk.Tk):
             text="Cole um link por linha (Process/ProcessView).",
             style="Dica.TLabel",
         ).grid(row=0, column=0, sticky="w")
-        ttk.Button(
+        self._botao(
             topo,
-            text="Colar",
-            style="Secundario.TButton",
-            command=self._colar_links,
+            "Colar",
+            self._colar_links,
+            estilo="secundario",
+            fundo=COR_CARTAO,
+            altura=30,
         ).grid(row=0, column=1, padx=(6, 0))
-        ttk.Button(
+        self._botao(
             topo,
-            text="Limpar",
-            style="Secundario.TButton",
-            command=self._limpar_links,
+            "Limpar",
+            self._limpar_links,
+            estilo="secundario",
+            fundo=COR_CARTAO,
+            altura=30,
         ).grid(row=0, column=2, padx=(6, 0))
 
         self.txt_links = tk.Text(
@@ -621,54 +1361,88 @@ class AplicativoGUI(tk.Tk):
         rolagem.grid(row=1, column=1, sticky="ns")
         self.txt_links.configure(yscrollcommand=rolagem.set)
 
+        acoes = ttk.Frame(aba)
+        acoes.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.btn_extrair = self._botao(
+            acoes,
+            "Extrair links colados",
+            self._iniciar,
+            estilo="primario",
+            fundo=COR_CARTAO,
+            altura=34,
+        )
+        self.btn_extrair.pack(side="left")
+
     def _criar_configuracoes(self) -> None:
-        quadro = ttk.LabelFrame(
-            self,
-            text="Pasta de saída e opções",
-            style="Cartao.TLabelframe",
-            padding=self._px(8),
+        self.cartao_config = self._cartao(
+            self.principal,
+            altura=64,
+            padding=10,
+            raio=14,
         )
-        quadro.grid(
-            row=2, column=0, sticky="ew", padx=self._px(12), pady=self._px(2)
+        self.cartao_config.grid(
+            row=2,
+            column=0,
+            sticky="ew",
+            padx=self._px(20),
+            pady=self._px(4),
         )
+        quadro = self.cartao_config.corpo
         quadro.columnconfigure(1, weight=1)
 
         ttk.Label(quadro, text="Pasta:").grid(row=0, column=0, sticky="w")
         self.var_pasta = tk.StringVar(value=str(pasta_saida_padrao()))
         self.entry_pasta = ttk.Entry(quadro, textvariable=self.var_pasta)
         self.entry_pasta.grid(row=0, column=1, sticky="ew", padx=(6, 8))
-        self.btn_pasta = ttk.Button(
+        self.btn_pasta = self._botao(
             quadro,
-            text="Escolher…",
-            style="Secundario.TButton",
-            command=self._escolher_pasta,
+            "Escolher…",
+            self._escolher_pasta,
+            estilo="secundario",
+            fundo=COR_CARTAO,
+            altura=30,
         )
         self.btn_pasta.grid(row=0, column=2)
+        self.btn_config = self._botao(
+            quadro,
+            "Opções",
+            self._alternar_config,
+            estilo="link",
+            fundo=COR_CARTAO,
+            altura=26,
+            padding=6,
+        )
+        self.btn_config.grid(row=0, column=3, padx=(8, 0))
 
+        self.config_expandido = False
         self.var_segundo_plano = tk.BooleanVar(value=True)
         self.var_debug = tk.BooleanVar(value=False)
         self.var_timeout = tk.StringVar(value="45")
 
-        opcoes = ttk.Frame(quadro)
-        opcoes.grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        self.config_detalhes = ttk.Frame(quadro)
+        self.config_detalhes.grid(
+            row=1, column=0, columnspan=4, sticky="w", pady=(6, 0)
+        )
 
         self.chk_segundo_plano = ttk.Checkbutton(
-            opcoes,
+            self.config_detalhes,
             text="Executar em segundo plano",
             variable=self.var_segundo_plano,
         )
         self.chk_segundo_plano.pack(side="left")
 
         self.chk_debug = ttk.Checkbutton(
-            opcoes,
+            self.config_detalhes,
             text="Salvar HTMLs para diagnóstico",
             variable=self.var_debug,
         )
         self.chk_debug.pack(side="left", padx=(18, 0))
 
-        ttk.Label(opcoes, text="Tempo limite:").pack(side="left", padx=(18, 4))
+        ttk.Label(self.config_detalhes, text="Tempo limite:").pack(
+            side="left", padx=(18, 4)
+        )
         self.spin_timeout = ttk.Spinbox(
-            opcoes,
+            self.config_detalhes,
             from_=15,
             to=300,
             increment=5,
@@ -676,156 +1450,182 @@ class AplicativoGUI(tk.Tk):
             textvariable=self.var_timeout,
         )
         self.spin_timeout.pack(side="left")
-        ttk.Label(opcoes, text="s").pack(side="left", padx=(4, 0))
+        ttk.Label(self.config_detalhes, text="s").pack(
+            side="left", padx=(4, 0)
+        )
+        self.config_detalhes.grid_remove()
 
-        ttk.Label(
-            quadro,
-            text=(
-                "Uma subpasta por processo (MUNICÍPIO - Nº - AAAA-MM-DD). "
-                "Em segundo plano o Chrome não aparece; se o site pedir "
-                "verificação, desmarque a opção."
-            ),
-            style="Dica.TLabel",
-            wraplength=self._px(940),
-        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+    def _alternar_config(self) -> None:
+        self.config_expandido = not self.config_expandido
+        if self.config_expandido:
+            self.config_detalhes.grid()
+            self.cartao_config.configure(height=self._px(118))
+            self.btn_config.configure(text="Fechar")
+        else:
+            self.config_detalhes.grid_remove()
+            self.cartao_config.configure(height=self._px(64))
+            self.btn_config.configure(text="Opções")
+        self.cartao_config.redesenhar()
 
-    def _criar_acoes(self) -> None:
-        quadro = tk.Frame(self, bg=COR_FUNDO)
-        quadro.grid(
+    def _criar_rodape(self) -> None:
+        rodape = self._cartao(
+            self.principal,
+            altura=60,
+            padding=8,
+            raio=14,
+        )
+        rodape.grid(
             row=3,
             column=0,
             sticky="ew",
-            padx=self._px(12),
-            pady=(self._px(4), 0),
+            padx=self._px(20),
+            pady=(self._px(6), self._px(12)),
         )
+        conteudo = rodape.corpo
+        conteudo.columnconfigure(1, weight=1)
 
-        self.btn_extrair = ttk.Button(
-            quadro,
-            text="Extrair links colados",
-            style="Primario.TButton",
-            command=self._iniciar,
+        self.anel = AnelAtividade(
+            conteudo,
+            tamanho=self._px(22),
+            fundo=COR_CARTAO,
+            trilha=COR_BORDA,
+            acento=COR_ACENTO,
+            sucesso=COR_SUCESSO,
+            erro=COR_ERRO,
         )
-        self.btn_extrair.pack(side="left")
+        self.anel.grid(row=0, column=0, padx=(6, 10), pady=4)
 
-        self.btn_parar = ttk.Button(
-            quadro,
-            text="Parar",
-            style="Secundario.TButton",
-            command=self._parar,
-            state="disabled",
-        )
-        self.btn_parar.pack(side="left", padx=(8, 0))
-
-    def _criar_progresso(self) -> None:
-        rodape = tk.Frame(
-            self, bg=COR_CARTAO, highlightbackground=COR_BORDA, highlightthickness=1
-        )
-        rodape.grid(
-            row=4,
-            column=0,
-            sticky="ew",
-            padx=self._px(12),
-            pady=(self._px(4), self._px(12)),
-        )
-        rodape.columnconfigure(2, weight=1)
-
-        # Espiral desenhada em um Canvas: não depende da fonte nem de emoji.
-        self.spinner = tk.Canvas(
-            rodape,
-            width=self._px(18),
-            height=self._px(18),
+        status = tk.Frame(conteudo, bg=COR_CARTAO)
+        status.grid(row=0, column=1, sticky="w")
+        self.lbl_status = tk.Label(
+            status,
+            text=self._status_texto,
             bg=COR_CARTAO,
-            highlightthickness=0,
+            fg=COR_TEXTO,
+            font=(self._f_semibold, 9),
+            anchor="w",
+            justify="left",
         )
-        self.spinner.grid(row=0, column=0, padx=(12, 4), pady=8)
-        lado = self._px(18)
-        self._arco_spinner = self.spinner.create_arc(
-            2,
-            2,
-            lado - 2,
-            lado - 2,
-            start=0,
-            extent=100,
-            style="arc",
-            outline=COR_PRIMARIA,
-            width=2,
-            state="hidden",
+        self.lbl_status.pack(anchor="w")
+        self.lbl_detalhe = tk.Label(
+            status,
+            text=self._status_detalhe,
+            bg=COR_CARTAO,
+            fg=COR_TEXTO_SUAVE,
+            font=(self._f_pequena, 8),
+            anchor="w",
+            justify="left",
         )
+        self.lbl_detalhe.pack(anchor="w")
 
-        self.lbl_status = ttk.Label(
-            rodape, text="Pronto para começar.", style="Status.TLabel"
+        self.lbl_tempo = tk.Label(
+            conteudo,
+            text="",
+            bg=COR_CARTAO,
+            fg=COR_TEXTO_SUAVE,
+            font=(self._f_pequena, 8),
         )
-        self.lbl_status.grid(row=0, column=1, sticky="w", padx=(0, 12), pady=8)
+        self.lbl_tempo.grid(row=0, column=2, padx=(8, 12))
 
-        self.progresso = ttk.Progressbar(
-            rodape,
-            mode="determinate",
-            maximum=1,
-            value=0,
-            style="Barra.Horizontal.TProgressbar",
+        self.btn_parar = self._botao(
+            conteudo,
+            "Parar",
+            self._parar,
+            estilo="secundario",
+            fundo=COR_CARTAO,
+            altura=26,
+            padding=8,
         )
-        self.progresso.grid(row=0, column=2, sticky="ew")
+        self.btn_parar.configure(state="disabled")
+        self.btn_parar.grid(row=0, column=3, padx=(8, 4))
 
-        self.btn_abrir_pasta = ttk.Button(
-            rodape,
-            text="Abrir pasta de saída",
-            style="Link.TButton",
-            command=self._abrir_pasta,
+        self.btn_abrir_pasta = self._botao(
+            conteudo,
+            "Abrir pasta de saída",
+            self._abrir_pasta,
+            estilo="link",
+            fundo=COR_CARTAO,
+            altura=26,
+            padding=6,
         )
-        self.btn_abrir_pasta.grid(row=0, column=3, sticky="e", padx=12)
+        self.btn_abrir_pasta.grid(row=0, column=4, sticky="e", padx=(0, 4))
 
         # Atalhos de teclado: F5 busca e Esc interrompe o que estiver rodando.
         self.bind("<F5>", lambda _evento: self._iniciar_busca())
         self.bind("<Escape>", self._atalho_parar)
 
-    def _iniciar_indicador(self, texto: str) -> None:
-        """Liga a barra indeterminada e a espiral até chegar progresso real."""
+    def _iniciar_indicador(self, texto: str, total: int | None = None) -> None:
+        """Liga o anel e o cronômetro; sem total, o anel gira indefinidamente."""
+        self._status_texto = texto
+        self._status_estado = "trabalhando"
+        self._status_detalhe = (
+            texto_progresso(0, total) if total else "Trabalhando…"
+        )
         self.lbl_status.configure(text=texto)
-        self._cancelar_spinner()
-        self.progresso.stop()
-        self.progresso.configure(mode="indeterminate", maximum=1, value=0)
-        # 50 ms é o passo normal do ttk; 12 ms piscava em telas com escala.
-        self.progresso.start(50)
-        self._barra_indeterminada = True
-        self._angulo_spinner = 0
-        self.spinner.itemconfigure(self._arco_spinner, state="normal", start=0)
-        self._agendar_spinner()
+        self.lbl_detalhe.configure(text=self._status_detalhe)
+        self.lbl_tempo.configure(text="0:00")
+        self._iniciar_tempo()
+        self.anel.iniciar(total)
+        self._definir_status_geral("trabalhando")
 
-    def _agendar_spinner(self) -> None:
-        self._spinner_apos = self.after(60, self._animar_spinner)
+    def _iniciar_tempo(self) -> None:
+        self._cancelar_tempo()
+        self._tempo_inicio = time.monotonic()
+        self._atualizar_tempo()
 
-    def _animar_spinner(self) -> None:
-        # O item é reaproveitado: recriar o arco a cada quadro causava pisca.
-        self._spinner_apos = None
-        self.spinner.itemconfigure(self._arco_spinner, start=self._angulo_spinner)
-        self._angulo_spinner = (self._angulo_spinner - 30) % 360
-        self._agendar_spinner()
-
-    def _cancelar_spinner(self) -> None:
-        if self._spinner_apos is None:
+    def _atualizar_tempo(self) -> None:
+        if self._tempo_inicio is None:
             return
-        try:
-            self.after_cancel(self._spinner_apos)
-        except tk.TclError:
-            logger.debug("O temporizador do spinner já havia terminado.")
-        self._spinner_apos = None
+        decorrido = time.monotonic() - self._tempo_inicio
+        self.lbl_tempo.configure(text=formatar_tempo(decorrido))
+        self._tempo_apos = self.after(1000, self._atualizar_tempo)
+
+    def _cancelar_tempo(self) -> None:
+        if self._tempo_apos is not None:
+            try:
+                self.after_cancel(self._tempo_apos)
+            except tk.TclError:
+                pass
+            self._tempo_apos = None
 
     def _parar_indicador(self) -> None:
-        """Desliga a espiral e volta a barra para o modo determinado."""
-        self._cancelar_spinner()
-        self.spinner.itemconfigure(self._arco_spinner, state="hidden")
-        if self._barra_indeterminada:
-            self.progresso.stop()
-            self.progresso.configure(mode="determinate")
-            self._barra_indeterminada = False
+        """Desliga o anel e o cronômetro e volta o status para pronto."""
+        self._cancelar_tempo()
+        self._tempo_inicio = None
+        self.lbl_tempo.configure(text="")
+        self.anel.parar()
+        self._status_estado = "pronto"
+        self._definir_status_geral("pronto")
+
+    def _concluir_indicador(
+        self, texto: str, estado: str = "ok", detalhe: str | None = None
+    ) -> None:
+        decorrido = ""
+        if self._tempo_inicio is not None:
+            decorrido = formatar_tempo(time.monotonic() - self._tempo_inicio)
+        self._cancelar_tempo()
+        self._tempo_inicio = None
+        self.lbl_tempo.configure(text="")
+        self._status_texto = texto
+        self._status_estado = estado
+        self._status_detalhe = detalhe or (
+            f"Concluído em {decorrido}" if decorrido else ""
+        )
+        self.lbl_status.configure(text=texto)
+        self.lbl_detalhe.configure(text=self._status_detalhe)
+        self.anel.concluir(estado)
+        self._definir_status_geral(estado)
+
+    def _falhar_indicador(self, texto: str) -> None:
+        self._concluir_indicador(texto, estado="erro", detalhe="Veja a aba Detalhes.")
 
     def _mostrar_progresso(self, feito: int, total: int, texto: str) -> None:
-        if self._barra_indeterminada:
-            self.progresso.stop()
-            self.progresso.configure(mode="determinate")
-            self._barra_indeterminada = False
-        self.progresso.configure(maximum=max(int(total), 1), value=int(feito))
+        self._status_texto = texto
+        self._status_detalhe = texto_progresso(feito, total)
         self.lbl_status.configure(text=texto)
+        self.lbl_detalhe.configure(text=self._status_detalhe)
+        self.anel.progresso(feito, total)
+        self._definir_status_geral("trabalhando")
 
     def _atalho_parar(self, _evento: object = None) -> None:
         if self._em_execucao:
@@ -833,7 +1633,7 @@ class AplicativoGUI(tk.Tk):
 
     def _montar_aba_planilhas(self) -> None:
         """Aba com as planilhas geradas (duplo clique abre o arquivo)."""
-        aba = self.aba_planilhas
+        aba = self.aba_planilhas.corpo
         aba.columnconfigure(0, weight=1)
         aba.rowconfigure(1, weight=1)
 
@@ -844,22 +1644,48 @@ class AplicativoGUI(tk.Tk):
             text="Selecione a planilha do processo para gerar proposta e declarações.",
             style="Dica.TLabel",
         ).pack(side="left")
-        self.btn_documentos = ttk.Button(
+        self.btn_documentos = self._botao(
             topo,
-            text="Gerar documentos…",
-            style="Primario.TButton",
-            command=self._gerar_documentos,
-            state="disabled",
+            "Gerar documentos…",
+            self._gerar_documentos,
+            estilo="primario",
+            fundo=COR_CARTAO,
+            altura=32,
         )
+        self.btn_documentos.configure(state="disabled")
         self.btn_documentos.pack(side="right")
 
-        self.btn_limpar_antigas = ttk.Button(
+        self.btn_limpar_antigas = self._botao(
             topo,
-            text=f"Limpar antigas ({DIAS_PADRAO} dias)",
-            style="Secundario.TButton",
-            command=self._limpar_antigas,
+            f"Limpar antigas ({DIAS_PADRAO} dias)",
+            self._limpar_antigas,
+            estilo="secundario",
+            fundo=COR_CARTAO,
+            altura=32,
         )
         self.btn_limpar_antigas.pack(side="right", padx=(0, 8))
+
+        self.btn_remover_planilha = self._botao(
+            topo,
+            "Remover planilha",
+            self._remover_planilha_selecionada,
+            estilo="secundario",
+            fundo=COR_CARTAO,
+            altura=32,
+        )
+        self.btn_remover_planilha.configure(state="disabled")
+        self.btn_remover_planilha.pack(side="right", padx=(0, 8))
+
+        self.btn_atualizar_planilhas = self._botao(
+            topo,
+            "Atualizar",
+            self._carregar_planilhas_existentes,
+            estilo="link",
+            fundo=COR_CARTAO,
+            altura=26,
+            padding=6,
+        )
+        self.btn_atualizar_planilhas.pack(side="right", padx=(0, 8))
 
         colunas = ("arquivo", "detalhe")
         self.arvore = ttk.Treeview(aba, columns=colunas, show="headings")
@@ -878,7 +1704,7 @@ class AplicativoGUI(tk.Tk):
 
     def _montar_aba_empresa(self) -> None:
         """Dados fixos que entram na proposta e nas declarações."""
-        aba = self.aba_empresa
+        aba = self.aba_empresa.corpo
         aba.columnconfigure(1, weight=1)
         aba.columnconfigure(3, weight=1)
 
@@ -919,11 +1745,13 @@ class AplicativoGUI(tk.Tk):
             )
             self._campos_empresa[atributo] = variavel
 
-        ttk.Button(
+        self._botao(
             aba,
-            text="Salvar dados da empresa",
-            style="Primario.TButton",
-            command=self._salvar_empresa,
+            "Salvar dados da empresa",
+            self._salvar_empresa,
+            estilo="primario",
+            fundo=COR_CARTAO,
+            altura=34,
         ).grid(
             row=(len(campos) + 1) // 2 + 1,
             column=0,
@@ -934,7 +1762,7 @@ class AplicativoGUI(tk.Tk):
 
     def _montar_aba_log(self) -> None:
         """Aba com o log da busca/extração."""
-        aba = self.aba_log
+        aba = self.aba_log.corpo
         aba.columnconfigure(0, weight=1)
         aba.rowconfigure(0, weight=1)
 
@@ -947,7 +1775,10 @@ class AplicativoGUI(tk.Tk):
             borderwidth=1,
             highlightthickness=0,
             state="disabled",
-            background="#fbfcfd",
+            background=COR_SUPERFICIE_2,
+            foreground=COR_TEXTO,
+            insertbackground=COR_TEXTO,
+            selectbackground=COR_SELECAO,
         )
         self.txt_log.grid(row=0, column=0, sticky="nsew")
         self.txt_log.tag_configure("aviso", foreground=COR_AVISO)
@@ -992,6 +1823,7 @@ class AplicativoGUI(tk.Tk):
             "segundo_plano": self.var_segundo_plano.get(),
             "debug": self.var_debug.get(),
             "timeout": self._timeout(),
+            "tema": self._tema.nome,
         }
         try:
             _ARQUIVO_CONFIG.parent.mkdir(parents=True, exist_ok=True)
@@ -1064,6 +1896,7 @@ class AplicativoGUI(tk.Tk):
         )
         if escolhida:
             self.var_pasta.set(escolhida)
+            self._carregar_planilhas_existentes()
 
     def _abrir_pasta(self) -> None:
         pasta = Path(self.var_pasta.get().strip() or pasta_saida_padrao())
@@ -1089,6 +1922,113 @@ class AplicativoGUI(tk.Tk):
             abrir_arquivo(caminho)
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("BLL Compras", f"Não foi possível abrir o arquivo.\n\n{exc}")
+
+    def _carregar_planilhas_existentes(self) -> None:
+        """Lista na aba Planilhas todas as planilhas já gravadas na pasta."""
+        if self._em_execucao:
+            return
+        pasta = Path(
+            self.var_pasta.get().strip() or pasta_saida_padrao()
+        )
+        for item in self.arvore.get_children():
+            self.arvore.delete(item)
+        if not pasta.is_dir():
+            self.abas.tab(self.aba_planilhas, text="Planilhas geradas")
+            return
+
+        arquivos = list(pasta.glob("*/Licitacao_*.xlsx"))
+        arquivos.extend(pasta.glob("Licitacao_*.xlsx"))
+        linhas: list[tuple[float, Path, str]] = []
+        vistos: set[Path] = set()
+        for arquivo in arquivos:
+            try:
+                chave = arquivo.resolve()
+                if chave in vistos or not arquivo.is_file():
+                    continue
+                vistos.add(chave)
+                info = arquivo.stat()
+            except OSError:
+                continue
+            detalhe = (
+                f"{info.st_size / 1024:.0f} KB · "
+                f"{datetime.fromtimestamp(info.st_mtime):%d/%m/%Y %H:%M}"
+            )
+            linhas.append((info.st_mtime, arquivo, detalhe))
+
+        linhas.sort(key=lambda linha: linha[0], reverse=True)
+        for indice, (_mtime, arquivo, detalhe) in enumerate(linhas):
+            self.arvore.insert(
+                "",
+                "end",
+                iid=str(arquivo),
+                values=(arquivo.name, detalhe),
+                tags=("zebra",) if indice % 2 else (),
+            )
+        self.abas.tab(
+            self.aba_planilhas,
+            text=f"Planilhas geradas ({len(linhas)})"
+            if linhas
+            else "Planilhas geradas",
+        )
+        self._atualizar_botoes_selecao()
+
+    def _remover_planilha_selecionada(self) -> None:
+        """Move para a Lixeira a pasta do processo da planilha selecionada."""
+        selecionado = self.arvore.selection()
+        if not selecionado:
+            return
+        iid = selecionado[0]
+        if iid.startswith("erro-"):
+            messagebox.showwarning(
+                "BLL Compras", "Selecione uma planilha gerada, não uma linha de erro."
+            )
+            return
+        caminho = Path(iid)
+        pasta_base = Path(
+            self.var_pasta.get().strip() or pasta_saida_padrao()
+        )
+        pasta_processo = caminho.parent
+        if (
+            pasta_processo.resolve() == pasta_base.resolve()
+            or not caminho.is_file()
+        ):
+            messagebox.showwarning(
+                "BLL Compras",
+                "Esta planilha não está dentro de uma pasta de processo.",
+            )
+            return
+        if not messagebox.askyesno(
+            "Remover planilha",
+            "Mover a pasta deste processo para a Lixeira?\n\n"
+            f"{pasta_processo.name}\n\n"
+            "A planilha e os documentos gerados nessa pasta também serão removidos.",
+            icon="warning",
+        ):
+            return
+        try:
+            mover_para_lixeira(pasta_processo)
+        except OSError as exc:
+            messagebox.showerror(
+                "BLL Compras", f"Não foi possível remover a pasta:\n\n{exc}"
+            )
+            return
+        self.arvore.delete(iid)
+        self.abas.tab(
+            self.aba_planilhas,
+            text=f"Planilhas geradas ({len(self.arvore.get_children())})",
+        )
+        if self._editais:
+            self._situacoes = situacoes_editais(pasta_base, self._editais)
+            self._render_editais()
+            self._atualizar_resumo()
+            self._notificar()
+        self._registrar(
+            f"Planilha removida para a Lixeira: {caminho.name}", "aviso"
+        )
+        self._concluir_indicador(
+            "Planilha movida para a Lixeira.",
+            detalhe="Ela pode ser restaurada pela Lixeira do Windows.",
+        )
 
     def _limpar_antigas(self) -> None:
         """Move para a Lixeira os processos encerrados há mais de 15 dias."""
@@ -1133,17 +2073,25 @@ class AplicativoGUI(tk.Tk):
             self.config(cursor="")
 
         self._remover_planilhas(resultado.movidos)
+        if self._editais:
+            self._situacoes = situacoes_editais(pasta, self._editais)
+            self._render_editais()
+            self._atualizar_resumo()
+            self._notificar()
 
         if resultado.movidos:
-            self.lbl_status.configure(
-                text=f"{len(resultado.movidos)} processo(s) antigo(s) "
-                "movido(s) para a Lixeira."
+            self._concluir_indicador(
+                f"{len(resultado.movidos)} processo(s) antigo(s) movido(s) "
+                "para a Lixeira.",
+                detalhe="As planilhas foram preservadas em Documentos.",
             )
             self._registrar(
                 f"Limpeza: {len(resultado.movidos)} processo(s) movido(s) "
                 "para a Lixeira.",
                 "sucesso",
             )
+        elif resultado.falhas:
+            self._falhar_indicador("A limpeza não moveu nenhum processo.")
         if resultado.falhas:
             detalhe = "\n".join(
                 f"• {caminho.name}: {erro}"
@@ -1272,6 +2220,12 @@ class AplicativoGUI(tk.Tk):
         self._configurar_log(pasta, self.var_debug.get())
         self._definir_execucao(True)
         self._iniciar_indicador("Consultando os editais no site…")
+        if not self._editais:
+            self._mostrar_vazio_editais(
+                True,
+                "Consultando editais…",
+                "Aguarde enquanto o site responde; os resultados aparecem aqui.",
+            )
         self._registrar("")
         self._registrar(
             f"Busca: {self.var_atividade.get()} / {self.var_estado.get()}"
@@ -1313,6 +2267,14 @@ class AplicativoGUI(tk.Tk):
             fim = "—"
         else:
             fim = "…"
+        chave = chave_edital(edital)
+        situacao = self._situacoes.get(chave, SITUACAO_NOVO)
+        rotulo = {
+            SITUACAO_NOVO: "Nova",
+            SITUACAO_PENDENTE: "Pendente",
+            SITUACAO_EXTRAIDO: "Extraída",
+            SITUACAO_IGNORADO: "Descartada",
+        }.get(situacao, "Nova")
         return (
             edital.promotor,
             edital.numero,
@@ -1320,12 +2282,13 @@ class AplicativoGUI(tk.Tk):
             edital.lotes,
             edital.disputa_texto,
             fim,
+            rotulo,
+            self._categorias.get(chave, "Sem categoria"),
             edital.objeto,
         )
 
     def _mostrar_editais(self, editais: list[Edital]) -> None:
-        """Preenche a aba de resultados marcando o que já foi visto antes."""
-        self._parar_indicador()
+        """Preenche a aba de resultados com situação e resumo por categoria."""
         self._definir_execucao(False)
         self._cancelar_datas.set()
         self._geracao_busca += 1
@@ -1337,59 +2300,125 @@ class AplicativoGUI(tk.Tk):
         pasta = self._pasta_atual or pasta_saida_padrao()
         # Reaproveita as datas já carregadas em buscas anteriores.
         self._editais = preencher_datas(pasta, list(editais))
-        novos, conhecidos = registrar_busca(pasta, self._editais)
-        ids_novos = {id(edital) for edital in novos}
+        # A situação é calculada ANTES de registrar a busca; senão todo mundo
+        # viraria "já visto" imediatamente.
+        self._situacoes = situacoes_editais(pasta, self._editais)
+        registrar_busca(pasta, self._editais)
+        self._categorias = {
+            chave_edital(edital): resumo_rapido(edital.objeto)
+            for edital in self._editais
+        }
+        self._render_editais()
+        self._atualizar_resumo()
 
-        for item in self.tree_editais.get_children():
-            self.tree_editais.delete(item)
-        self._novos_iids = []
-        for indice, edital in enumerate(self._editais):
-            novo = id(edital) in ids_novos
-            if novo:
-                self._novos_iids.append(str(indice))
-                tags = ("zebra",) if indice % 2 else ()
-            else:
-                tags = ("conhecido",)
-            self.tree_editais.insert(
-                "",
-                "end",
-                iid=str(indice),
-                tags=tags,
-                values=self._valores_edital(indice, edital),
-            )
-
-        self.abas.tab(self.aba_busca, text=f"Buscar editais ({len(self._editais)})")
+        self.abas.tab(
+            self.aba_busca, text=f"Buscar editais ({len(self._editais)})"
+        )
         self.abas.select(self.aba_busca)
-        self.progresso.configure(maximum=1, value=1)
         self._atualizar_botoes_selecao()
 
         if self._editais:
-            self.lbl_status.configure(
-                text=f"{len(self._editais)} edital(is) encontrado(s)."
-            )
-            self.lbl_editais.configure(
-                text=(
-                    f"{len(novos)} nova(s) e {len(conhecidos)} já vista(s). "
-                    "Selecione (Ctrl/Shift) e clique em 'Extrair selecionados'."
-                )
+            self._concluir_indicador(
+                f"{len(self._editais)} edital(is) encontrado(s).",
+                detalhe="Selecione os processos e clique em Extrair selecionados.",
             )
             self._registrar(
-                f"{len(self._editais)} edital(is): {len(novos)} nova(s), "
-                f"{len(conhecidos)} já vista(s) em buscas anteriores.",
-                "sucesso" if novos else "aviso",
+                f"{len(self._editais)} edital(is) encontrados.",
+                "sucesso",
             )
-            self._notificar(novos, conhecidos)
+            self._notificar()
             self._iniciar_carga_datas(pasta, geracao)
         else:
-            self.lbl_status.configure(text="Nenhum edital encontrado.")
-            self.lbl_editais.configure(text="Nenhum edital encontrado nesta busca.")
-            self.notificacao.grid_remove()
+            self._concluir_indicador(
+                "Nenhum edital encontrado.",
+                detalhe="Tente outra combinação de atividade e estado.",
+            )
             self._registrar("Nenhum edital encontrado nesta busca.", "aviso")
+            self._mostrar_vazio_editais(
+                True,
+                "Nenhum edital encontrado",
+                "Tente outra combinação de atividade e estado.",
+            )
             messagebox.showinfo(
                 "BLL Compras",
                 "Nenhum edital encontrado para esta atividade e estado.\n\n"
                 "Tente outra combinação ou escolha 'Todas as atividades'.",
             )
+
+    def _atualizar_resumo(self) -> None:
+        contagem = contar_situacoes(self._situacoes)
+        ignorados = contagem.get(SITUACAO_IGNORADO, 0)
+        valores = {
+            "encontrados": max(0, len(self._editais) - ignorados),
+            "novos": contagem.get(SITUACAO_NOVO, 0),
+            "pendentes": contagem.get(SITUACAO_PENDENTE, 0),
+            "extraidos": contagem.get(SITUACAO_EXTRAIDO, 0),
+        }
+        for chave, valor in valores.items():
+            if chave in self.card_valores:
+                self.card_valores[chave].configure(text=str(valor))
+        if hasattr(self, "btn_novos"):
+            self.btn_novos.configure(
+                state="normal" if valores["novos"] else "disabled"
+            )
+
+    def _render_editais(self) -> None:
+        filtro = self.var_filtro_situacao.get()
+        alvo = {
+            "Novas": SITUACAO_NOVO,
+            "Pendentes": SITUACAO_PENDENTE,
+            "Extraídas": SITUACAO_EXTRAIDO,
+            "Descartadas": SITUACAO_IGNORADO,
+        }.get(filtro)
+
+        for item in self.tree_editais.get_children():
+            self.tree_editais.delete(item)
+        self._novos_iids = []
+        visiveis = 0
+        for indice, edital in enumerate(self._editais):
+            chave = chave_edital(edital)
+            situacao = self._situacoes.get(chave, SITUACAO_NOVO)
+            if alvo is None and situacao == SITUACAO_IGNORADO:
+                continue
+            if alvo is not None and situacao != alvo:
+                continue
+            if situacao == SITUACAO_NOVO:
+                self._novos_iids.append(str(indice))
+            self.tree_editais.insert(
+                "",
+                "end",
+                iid=str(indice),
+                tags=(situacao,),
+                values=self._valores_edital(indice, edital),
+            )
+            visiveis += 1
+
+        total = len(self._editais)
+        ignorados = sum(
+            1
+            for situacao in self._situacoes.values()
+            if situacao == SITUACAO_IGNORADO
+        )
+        if total and visiveis:
+            self._mostrar_vazio_editais(False)
+            self.lbl_editais.configure(
+                text=(
+                    f"{total} processo(s) · {visiveis} exibido(s) · "
+                    f"{ignorados} descartado(s)"
+                )
+            )
+        elif total:
+            self._mostrar_vazio_editais(
+                True,
+                "Nenhum processo nesta situação",
+                "Mude o filtro de situação para ver os demais processos.",
+            )
+            self.lbl_editais.configure(
+                text=f"{total} processo(s) · {ignorados} descartado(s)"
+            )
+        else:
+            self.lbl_editais.configure(text="Nenhuma busca realizada.")
+        self._atualizar_botoes_selecao()
 
     def _iniciar_carga_datas(self, pasta: Path, geracao: int) -> None:
         """Busca em segundo plano o fim das propostas que ainda não têm data."""
@@ -1454,29 +2483,49 @@ class AplicativoGUI(tk.Tk):
             registrar_datas(pasta, datas)
         self._fila.put(("datas_fim", (geracao, len(datas))))
 
-    def _notificar(self, novos: list[Edital], conhecidos: list[Edital]) -> None:
-        """Mostra o aviso interno de licitações novas (em vermelho ficam as antigas)."""
-        if novos:
-            texto = (
-                f"{len(novos)} nova(s) licitação(ões) nesta busca — "
-                "os processos em vermelho já foram vistos antes."
+    def _notificar(self) -> None:
+        """Atualiza o estado do botão de novas (os cards mostram os números)."""
+        contagem = contar_situacoes(self._situacoes)
+        if hasattr(self, "btn_novos"):
+            self.btn_novos.configure(
+                state=(
+                    "normal"
+                    if contagem.get(SITUACAO_NOVO, 0)
+                    else "disabled"
+                )
             )
-            self.lbl_notificacao.configure(text=texto, fg=COR_SUCESSO)
-            self.btn_novos.configure(state="normal")
-        else:
-            self.lbl_notificacao.configure(
-                text="Nenhuma licitação nova: todas já apareceram em buscas anteriores.",
-                fg=COR_AVISO,
-            )
-            self.btn_novos.configure(state="disabled")
-        self.notificacao.grid()
 
     def _selecionar_novos(self) -> None:
-        """Marca só as licitações novas (ignora as que já estavam em vermelho)."""
+        """Marca só as licitações novas."""
+        if not self._novos_iids and self.var_filtro_situacao.get() != "Novas":
+            self.var_filtro_situacao.set("Novas")
+            self._render_editais()
         if not self._novos_iids:
             return
         self.tree_editais.selection_set(self._novos_iids)
         self.tree_editais.see(self._novos_iids[0])
+        self._atualizar_botoes_selecao()
+
+    def _selecionar_pendentes(self) -> None:
+        """Marca os processos que ainda não têm planilha (novos ou pendentes)."""
+        iids = [
+            str(indice)
+            for indice, edital in enumerate(self._editais)
+            if self._situacoes.get(chave_edital(edital))
+            in (SITUACAO_NOVO, SITUACAO_PENDENTE)
+        ]
+        if not iids:
+            messagebox.showinfo(
+                "BLL Compras",
+                "Todos os processos desta busca já têm planilha gerada.",
+            )
+            return
+        # Se o filtro esconde parte deles, volta para "Todas" antes de marcar.
+        if self.var_filtro_situacao.get() == "Extraídas":
+            self.var_filtro_situacao.set("Todas")
+            self._render_editais()
+        self.tree_editais.selection_set(iids)
+        self.tree_editais.see(iids[0])
         self._atualizar_botoes_selecao()
 
     def _selecionar_todos_editais(self) -> None:
@@ -1494,12 +2543,382 @@ class AplicativoGUI(tk.Tk):
         self.btn_extrair_editais.configure(
             state="normal" if self.tree_editais.selection() else "disabled"
         )
+        self.btn_resumo.configure(
+            state="normal" if self.tree_editais.selection() else "disabled"
+        )
         tem_planilha = any(
             not iid.startswith("erro-") for iid in self.arvore.selection()
         )
         self.btn_documentos.configure(
             state="normal" if tem_planilha else "disabled"
         )
+        self.btn_remover_planilha.configure(
+            state="normal" if tem_planilha else "disabled"
+        )
+
+    def _descartar_indice(self, indice: int, janela=None) -> None:
+        """Marca a licitação como descartada e remove da lista ativa."""
+        if not 0 <= indice < len(self._editais):
+            return
+        edital = self._editais[indice]
+        chave = chave_edital(edital)
+        pasta = self._pasta_atual or pasta_saida_padrao()
+        marcar_ignorado(pasta, chave, True)
+        self._situacoes = situacoes_editais(pasta, self._editais)
+        self._render_editais()
+        self._atualizar_resumo()
+        self._notificar()
+        self._registrar(
+            f"Licitação descartada: {edital.promotor} — {edital.numero}",
+            "aviso",
+        )
+        self._concluir_indicador(
+            "Licitação descartada da lista.",
+            detalhe="Use o filtro Descartadas para reativar depois.",
+        )
+        if janela is not None:
+            janela.destroy()
+
+    def _reativar_indice(self, indice: int, janela=None) -> None:
+        """Devolve uma licitação descartada para a lista ativa."""
+        if not 0 <= indice < len(self._editais):
+            return
+        edital = self._editais[indice]
+        chave = chave_edital(edital)
+        pasta = self._pasta_atual or pasta_saida_padrao()
+        marcar_ignorado(pasta, chave, False)
+        self._situacoes = situacoes_editais(pasta, self._editais)
+        self._render_editais()
+        self._atualizar_resumo()
+        self._notificar()
+        self._registrar(
+            f"Licitação reativada: {edital.promotor} — {edital.numero}",
+            "sucesso",
+        )
+        self._concluir_indicador("Licitação reativada na lista.")
+        if janela is not None:
+            janela.destroy()
+
+    def _abrir_resumo(self) -> None:
+        """Abre o resumo dos itens; busca no site se ainda não estiver salvo."""
+        selecionado = self.tree_editais.selection()
+        if not selecionado:
+            messagebox.showwarning(
+                "BLL Compras", "Selecione um edital para ver o resumo."
+            )
+            return
+        indice = int(selecionado[0])
+        edital = self._editais[indice]
+        chave = chave_edital(edital)
+
+        processo = self._resumos.get(chave)
+        if processo is None:
+            processo = self._processo_salvo(chave)
+        if processo is not None:
+            self._resumos[chave] = processo
+            self._mostrar_resumo(indice, processo)
+            return
+
+        self._iniciar_indicador(f"Analisando os itens de {edital.numero}…")
+        self.btn_resumo.configure(state="disabled")
+        threading.Thread(
+            target=self._carregar_resumo,
+            args=(indice, edital.url, self._timeout()),
+            daemon=True,
+        ).start()
+
+    def _processo_salvo(self, chave: str) -> Processo | None:
+        """Carrega o processo.json de um edital já extraído, se existir."""
+        pasta = self._pasta_atual or pasta_saida_padrao()
+        registro = carregar_historico(pasta).get(chave) or {}
+        arquivo = registro.get("arquivo")
+        if not isinstance(arquivo, str) or not arquivo:
+            return None
+        caminho = Path(arquivo)
+        if not caminho.is_file():
+            return None
+        return carregar_processo(caminho.parent)
+
+    def _carregar_resumo(self, indice: int, url: str, timeout: int) -> None:
+        try:
+            processo = extrair_processo(url, timeout)
+        except Exception as exc:  # noqa: BLE001
+            self._fila.put(("resumo_erro", (indice, url, str(exc))))
+        else:
+            self._fila.put(("resumo", (indice, url, processo)))
+
+    def _finalizar_resumo(
+        self,
+        indice: int,
+        url: str,
+        processo: Processo | None = None,
+        erro: str | None = None,
+    ) -> None:
+        tem_selecao = bool(self.tree_editais.selection())
+        self.btn_resumo.configure(state="normal" if tem_selecao else "disabled")
+        if not 0 <= indice < len(self._editais):
+            return
+        if self._editais[indice].url != url:
+            return
+        if processo is None:
+            self._falhar_indicador("Não foi possível analisar os itens.")
+            messagebox.showwarning(
+                "Resumo dos itens",
+                "Não foi possível buscar os itens no site.\n\n"
+                f"{erro or 'O site não respondeu.'}\n\n"
+                "Você ainda pode usar 'Extrair selecionados' para tentar a extração completa.",
+            )
+            return
+
+        chave = chave_edital(self._editais[indice])
+        self._resumos[chave] = processo
+        self._concluir_indicador("Resumo dos itens carregado.")
+        self._mostrar_resumo(indice, processo)
+
+    def _mostrar_resumo(self, indice: int, processo: Processo) -> None:
+        edital = self._editais[indice]
+        resumo = resumir_processo(processo)
+        chave = chave_edital(edital)
+        situacao = self._situacoes.get(chave, SITUACAO_NOVO)
+        fim = processo.campos.get("FIM REC. PROPOSTA")
+        if not isinstance(fim, datetime):
+            fim = edital.fim_propostas
+        fim_texto = (
+            fim.strftime("%d/%m/%Y %H:%M")
+            if isinstance(fim, datetime)
+            else (edital.fim_propostas_texto or "não informado")
+        )
+        if resumo.categorias:
+            self._categorias[chave] = " · ".join(
+                nome for nome, _ in resumo.categorias[:3]
+            )
+            iid = str(indice)
+            if self.tree_editais.exists(iid):
+                self.tree_editais.item(
+                    iid, values=self._valores_edital(indice, edital)
+                )
+
+        janela = tk.Toplevel(self)
+        janela.title(f"Resumo — {edital.numero}")
+        janela.configure(bg=COR_FUNDO)
+        janela.geometry(f"{self._px(780)}x{self._px(640)}")
+        janela.transient(self)
+        janela.grab_set()
+
+        topo = tk.Frame(
+            janela,
+            bg=COR_CARTAO,
+            highlightbackground=COR_BORDA,
+            highlightthickness=1,
+        )
+        topo.pack(fill="x", padx=14, pady=(14, 8))
+        tk.Label(
+            topo,
+            text=edital.promotor,
+            bg=COR_CARTAO,
+            fg=COR_TEXTO,
+            font=(self._f_semibold, 11),
+            anchor="w",
+        ).pack(fill="x", padx=12, pady=(10, 2))
+        tk.Label(
+            topo,
+            text=(
+                f"{edital.numero} · {edital.modalidade} · "
+                f"{edital.lotes} lote(s) no site"
+            ),
+            bg=COR_CARTAO,
+            fg=COR_TEXTO_SUAVE,
+            font=(self._f_pequena, 8),
+            anchor="w",
+        ).pack(fill="x", padx=12)
+        tk.Label(
+            topo,
+            text=edital.objeto or "Objeto não informado",
+            bg=COR_CARTAO,
+            fg=COR_TEXTO,
+            font=(self._f_pequena, 8),
+            anchor="w",
+            justify="left",
+            wraplength=self._px(700),
+        ).pack(fill="x", padx=12, pady=(4, 10))
+        tk.Label(
+            topo,
+            text=f"FIM DAS PROPOSTAS  ·  {fim_texto}",
+            bg=COR_CARTAO,
+            fg=COR_PRIMARIA,
+            font=(self._f_semibold, 10),
+            anchor="w",
+        ).pack(fill="x", padx=12, pady=(0, 10))
+
+        categorias = tk.Frame(
+            janela,
+            bg=COR_CARTAO,
+            highlightbackground=COR_BORDA,
+            highlightthickness=1,
+        )
+        categorias.pack(fill="x", padx=14, pady=(0, 8))
+        tk.Label(
+            categorias,
+            text="CATEGORIAS DOS ITENS",
+            bg=COR_CARTAO,
+            fg=COR_TEXTO_SUAVE,
+            font=(self._f_semibold, 8),
+            anchor="w",
+        ).pack(fill="x", padx=12, pady=(8, 2))
+        tk.Label(
+            categorias,
+            text=texto_categorias(resumo.categorias),
+            bg=COR_CARTAO,
+            fg=COR_TEXTO,
+            font=(self._f_texto, 9),
+            anchor="w",
+            justify="left",
+            wraplength=self._px(700),
+        ).pack(fill="x", padx=12, pady=(0, 8))
+
+        quadro = tk.Frame(
+            janela,
+            bg=COR_CARTAO,
+            highlightbackground=COR_BORDA,
+            highlightthickness=1,
+        )
+        quadro.pack(fill="both", expand=True, padx=14, pady=(0, 8))
+        quadro.columnconfigure(0, weight=1)
+        quadro.rowconfigure(0, weight=1)
+
+        if processo.lotes:
+            arvore = ttk.Treeview(
+                quadro,
+                columns=("descricao", "un", "qtd", "valor"),
+                show="tree headings",
+                height=12,
+            )
+            arvore.heading("#0", text="LOTE / ITEM", anchor="w")
+            arvore.column("#0", width=self._px(250), anchor="w")
+            for coluna, titulo, largura in (
+                ("descricao", "Descrição do item", 330),
+                ("un", "Un", 50),
+                ("qtd", "Qtd", 60),
+                ("valor", "Valor unit.", 100),
+            ):
+                arvore.heading(coluna, text=titulo, anchor="w")
+                arvore.column(
+                    coluna, width=self._px(largura), anchor="w"
+                )
+            arvore.tag_configure(
+                "lote",
+                background=COR_SUPERFICIE_2,
+                font=(self._f_semibold, 9),
+            )
+            for lote in processo.lotes:
+                total_lote = sum(
+                    item.valor_total for item in lote.itens
+                )
+                pai = arvore.insert(
+                    "",
+                    "end",
+                    text=(
+                        f"Lote {lote.numero} — "
+                        f"{lote.titulo or 'Sem título'} "
+                        f"({len(lote.itens)} item(ns))"
+                    ),
+                    open=True,
+                    values=("", "", "", formatar_moeda(total_lote)),
+                    tags=("lote",),
+                )
+                for item in lote.itens:
+                    arvore.insert(
+                        pai,
+                        "end",
+                        text=item.numero,
+                        values=(
+                            item.descricao,
+                            item.unidade,
+                            formatar_quantidade(item.quantidade),
+                            formatar_moeda(item.valor_unitario),
+                        ),
+                    )
+            arvore.grid(row=0, column=0, sticky="nsew")
+            rolagem = ttk.Scrollbar(
+                quadro, orient="vertical", command=arvore.yview
+            )
+            rolagem.grid(row=0, column=1, sticky="ns")
+            arvore.configure(yscrollcommand=rolagem.set)
+        else:
+            tk.Label(
+                quadro,
+                text="O site não retornou itens para este processo.\n"
+                "Use 'Baixar planilha' para tentar a extração completa.",
+                bg=COR_CARTAO,
+                fg=COR_TEXTO_SUAVE,
+                font=(self._f_texto, 9),
+                justify="center",
+                wraplength=self._px(620),
+            ).grid(row=0, column=0, pady=30)
+
+        rodape = tk.Frame(janela, bg=COR_FUNDO)
+        rodape.pack(fill="x", padx=14, pady=(0, 14))
+        tk.Label(
+            rodape,
+            text=(
+                f"{resumo.total_itens} item(ns) · "
+                f"Total de referência: {formatar_moeda(resumo.total_referencia)}"
+            ),
+            bg=COR_FUNDO,
+            fg=COR_TEXTO_SUAVE,
+            font=(self._f_semibold, 8),
+        ).pack(side="left")
+
+        self._botao(
+            rodape,
+            "Fechar",
+            janela.destroy,
+            estilo="secundario",
+            fundo=COR_FUNDO,
+            altura=32,
+        ).pack(side="right")
+
+        self._botao(
+            rodape,
+            "Abrir no site",
+            lambda: webbrowser.open(edital.url),
+            estilo="link",
+            fundo=COR_FUNDO,
+            altura=32,
+            padding=8,
+        ).pack(side="right", padx=(0, 8))
+
+        if situacao == SITUACAO_IGNORADO:
+            self._botao(
+                rodape,
+                "Reativar na lista",
+                lambda: self._reativar_indice(indice, janela),
+                estilo="secundario",
+                fundo=COR_FUNDO,
+                altura=32,
+            ).pack(side="right", padx=(0, 8))
+        elif situacao != SITUACAO_EXTRAIDO:
+            self._botao(
+                rodape,
+                "Descartar da lista",
+                lambda: self._descartar_indice(indice, janela),
+                estilo="secundario",
+                fundo=COR_FUNDO,
+                altura=32,
+            ).pack(side="right", padx=(0, 8))
+
+            def baixar_agora() -> None:
+                janela.destroy()
+                self._extrair_urls([edital.url])
+
+            self._botao(
+                rodape,
+                "Baixar planilha",
+                baixar_agora,
+                estilo="primario",
+                fundo=COR_FUNDO,
+                altura=32,
+            ).pack(side="right", padx=(0, 8))
 
     def _extrair_selecionados(self) -> None:
         """Extrai as planilhas dos editais marcados na aba de resultados."""
@@ -1527,7 +2946,12 @@ class AplicativoGUI(tk.Tk):
                 continue
             edital = self._editais[indice]
             chave = chave_edital(edital)
-            if chave in vistos or chave in self._extraidos_busca:
+            if (
+                chave in vistos
+                or chave in self._extraidos_busca
+                or self._situacoes.get(chave)
+                in (SITUACAO_EXTRAIDO, SITUACAO_IGNORADO)
+            ):
                 repetidos += 1
                 continue
             vistos.add(chave)
@@ -1536,15 +2960,15 @@ class AplicativoGUI(tk.Tk):
         if not urls:
             messagebox.showinfo(
                 "BLL Compras",
-                "Os editais selecionados já foram extraídos nesta busca.\n\n"
-                "Faça uma nova busca se quiser extrair novamente.",
+                "Os editais selecionados já têm planilha gerada.\n\n"
+                "Use a aba Planilhas geradas ou faça uma nova busca.",
             )
             return
 
         if repetidos:
             self._registrar(
                 f"{repetidos} edital(is) repetido(s) ou já extraído(s) "
-                "nesta busca foram ignorados.",
+                "foram ignorados.",
                 "aviso",
             )
 
@@ -1649,12 +3073,19 @@ class AplicativoGUI(tk.Tk):
         self.btn_buscar.configure(state="disabled" if executando else "normal")
         self.cmb_atividade.configure(state="disabled" if executando else "readonly")
         self.cmb_estado.configure(state="disabled" if executando else "readonly")
-        for botao in (self.btn_selecionar_todos, self.btn_limpar_selecao):
+        self.cmb_situacao.configure(state="disabled" if executando else "readonly")
+        for botao in (
+            self.btn_selecionar_todos,
+            self.btn_limpar_selecao,
+            self.btn_selecionar_pendentes,
+        ):
             botao.configure(state="disabled" if executando else "normal")
 
         # Ações de seleção e limpeza ficam desabilitadas durante a execução.
         self.btn_extrair_editais.configure(state="disabled")
+        self.btn_resumo.configure(state="disabled")
         self.btn_documentos.configure(state="disabled")
+        self.btn_remover_planilha.configure(state="disabled")
         self.btn_limpar_antigas.configure(
             state="disabled" if executando else "normal"
         )
@@ -1672,6 +3103,7 @@ class AplicativoGUI(tk.Tk):
         for caixa in (self.chk_segundo_plano, self.chk_debug):
             caixa.configure(state=estado)
 
+        self._definir_status_geral("trabalhando" if executando else "pronto")
         if not executando:
             self._atualizar_botoes_selecao()
 
@@ -1753,12 +3185,22 @@ class AplicativoGUI(tk.Tk):
                             self.lbl_status.configure(
                                 text="Não foi possível carregar o fim das propostas."
                             )
+                elif tipo == "resumo":
+                    indice, url, processo = conteudo
+                    self._finalizar_resumo(indice, url, processo=processo)
+                elif tipo == "resumo_erro":
+                    indice, url, erro = conteudo
+                    self._finalizar_resumo(indice, url, erro=erro)
                 elif tipo == "editais":
                     self._mostrar_editais(conteudo)
                 elif tipo == "busca_falhou":
-                    self._parar_indicador()
                     self._definir_execucao(False)
-                    self.lbl_status.configure(text="A busca falhou.")
+                    self._falhar_indicador("A busca falhou.")
+                    self._mostrar_vazio_editais(
+                        True,
+                        "A busca falhou",
+                        "Veja a aba Detalhes para o motivo e tente novamente.",
+                    )
                     messagebox.showerror(
                         "BLL Compras",
                         f"Não foi possível buscar os editais:\n\n{conteudo}",
@@ -1766,9 +3208,8 @@ class AplicativoGUI(tk.Tk):
                 elif tipo == "fim":
                     self._finalizar(conteudo)
                 elif tipo == "fatal":
-                    self._parar_indicador()
                     self._definir_execucao(False)
-                    self.lbl_status.configure(text="Falha inesperada.")
+                    self._falhar_indicador("Falha inesperada.")
                     messagebox.showerror("BLL Compras", f"Falha inesperada:\n\n{conteudo}")
         except queue.Empty:
             pass
@@ -1778,7 +3219,6 @@ class AplicativoGUI(tk.Tk):
             self.after(150, self._processar_fila)
 
     def _finalizar(self, resultados: list[ResultadoExecucao]) -> None:
-        self._parar_indicador()
         self._definir_execucao(False)
 
         sucessos = [r for r in resultados if r.arquivo is not None]
@@ -1820,19 +3260,29 @@ class AplicativoGUI(tk.Tk):
                     tags=("zebra",) if indice % 2 else (),
                 )
 
+        # Recalcula a situação dos editais (agora com as planilhas no disco).
+        pasta = self._pasta_atual or pasta_saida_padrao()
+        if self._editais:
+            self._situacoes = situacoes_editais(pasta, self._editais)
+            self._render_editais()
+            self._atualizar_resumo()
+            self._notificar()
+
         if self._cancelar.is_set():
-            self.lbl_status.configure(
-                text=(
-                    f"Interrompido: {len(sucessos)} planilha(s) gerada(s), "
-                    f"{len(falhas)} falha(s)."
-                )
+            self._concluir_indicador(
+                f"Interrompido: {len(sucessos)} planilha(s), {len(falhas)} falha(s).",
+                detalhe="A execução foi interrompida.",
+            )
+        elif falhas and not sucessos:
+            self._concluir_indicador(
+                "Nenhuma planilha foi gerada.",
+                estado="erro",
+                detalhe="Veja a aba Detalhes para o motivo.",
             )
         else:
-            self.lbl_status.configure(
-                text=(
-                    f"Concluído: {len(sucessos)} planilha(s) gerada(s), "
-                    f"{len(falhas)} falha(s)."
-                )
+            self._concluir_indicador(
+                f"Concluído: {len(sucessos)} planilha(s), {len(falhas)} falha(s).",
+                detalhe="As planilhas aparecem na aba Planilhas geradas.",
             )
 
         # A aba de planilhas passa a mostrar a contagem e fica em primeiro plano.
@@ -1863,18 +3313,13 @@ class AplicativoGUI(tk.Tk):
                 "Veja os detalhes na lista de resultados.",
             )
 
-        self.progresso.configure(
-            maximum=max(len(resultados), 1), value=len(resultados)
-        )
-
     def _ao_fechar(self) -> None:
         if self._em_execucao and not messagebox.askyesno(
             "BLL Compras",
             "Há uma execução em andamento.\n\nDeseja realmente sair?",
         ):
             return
-        if self._spinner_apos is not None:
-            self._cancelar_spinner()
+        self._cancelar_tempo()
         self._cancelar_datas.set()
         self._cancelar.set()
         self.destroy()

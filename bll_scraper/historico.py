@@ -92,6 +92,73 @@ def registrar_datas(
     salvar(pasta, registros)
 
 
+SITUACAO_NOVO = "novo"
+SITUACAO_PENDENTE = "pendente"
+SITUACAO_EXTRAIDO = "extraido"
+SITUACAO_IGNORADO = "ignorado"
+
+
+def marcar_ignorado(
+    pasta: str | Path, chave: str, ignorado: bool = True
+) -> None:
+    """Marca/desmarca um processo como descartado da lista de interesse."""
+    registros = carregar(pasta)
+    if ignorado:
+        registros.setdefault(chave, {})["ignorado"] = True
+    else:
+        registro = registros.get(chave)
+        if registro is not None:
+            registro.pop("ignorado", None)
+    salvar(pasta, registros)
+
+
+def situacoes_editais(
+    pasta: str | Path, editais: Iterable[Edital]
+) -> dict[str, str]:
+    """Diz, para cada edital, se é novo, pendente, extraído ou descartado.
+
+    Um processo é considerado extraído quando o histórico aponta para uma
+    planilha que ainda existe no disco. Se o arquivo foi apagado, volta a
+    aparecer como pendente.
+    """
+    registros = carregar(pasta)
+    situacoes: dict[str, str] = {}
+    for edital in editais:
+        chave = chave_edital(edital)
+        registro = registros.get(chave)
+        if not registro:
+            situacoes[chave] = SITUACAO_NOVO
+            continue
+        if registro.get("ignorado"):
+            situacoes[chave] = SITUACAO_IGNORADO
+            continue
+        arquivo = registro.get("arquivo")
+        extraido = False
+        if isinstance(arquivo, str) and arquivo:
+            try:
+                extraido = Path(arquivo).is_file()
+            except OSError:
+                extraido = False
+        situacoes[chave] = (
+            SITUACAO_EXTRAIDO if extraido else SITUACAO_PENDENTE
+        )
+    return situacoes
+
+
+def contar_situacoes(situacoes: dict[str, str]) -> dict[str, int]:
+    """Conta quantos editais estão em cada situação."""
+    contagem = {
+        SITUACAO_NOVO: 0,
+        SITUACAO_PENDENTE: 0,
+        SITUACAO_EXTRAIDO: 0,
+        SITUACAO_IGNORADO: 0,
+    }
+    for situacao in situacoes.values():
+        if situacao in contagem:
+            contagem[situacao] += 1
+    return contagem
+
+
 def registrar_busca(
     pasta: str | Path, editais: Iterable[Edital]
 ) -> tuple[list[Edital], list[Edital]]:
