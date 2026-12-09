@@ -3,7 +3,7 @@
 ;   "C:\Users\<voce>\AppData\Local\Programs\Inno Setup 6\ISCC.exe" instalador.iss
 
 #define MeuApp "BLL Compras"
-#define MeuAppVersao "2.8.0"
+#define MeuAppVersao "2.8.1"
 #define MeuAppExe "BLL Compras.exe"
 #define PastaBuild "dist\BLL Compras"
 

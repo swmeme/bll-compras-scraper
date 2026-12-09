@@ -67,7 +67,7 @@ from .documentos_gui import JanelaDocumentos
 logger = logging.getLogger("bll_scraper")
 
 TITULO = "BLL Compras — Extrator de Licitações"
-VERSAO = "2.8.0"
+VERSAO = "2.8.1"
 FAMILIA_TEXTO = "Segoe UI Variable Text"
 FAMILIA_DISPLAY = "Segoe UI Variable Display"
 FAMILIA_SEMIBOLD = "Segoe UI Semibold"
@@ -231,6 +231,7 @@ class AplicativoGUI(tk.Tk):
         self._situacoes: dict[str, str] = {}
         self._categorias: dict[str, str] = {}
         self._resumos: dict[str, Processo] = {}
+        self._marcados: set[str] = set()
         self._aba_atual: object | None = None
         self._nav_botoes: dict[object, Botao] = {}
         self._log_linhas: list[tuple[str, str | None]] = []
@@ -1077,7 +1078,7 @@ class AplicativoGUI(tk.Tk):
 
         self.btn_selecionar_todos = self._botao(
             barra,
-            "Todos",
+            "Marcar todos",
             self._selecionar_todos_editais,
             estilo="secundario",
             fundo=COR_FUNDO,
@@ -1089,7 +1090,7 @@ class AplicativoGUI(tk.Tk):
 
         self.btn_limpar_selecao = self._botao(
             barra,
-            "Limpar",
+            "Desmarcar",
             self._limpar_selecao_editais,
             estilo="secundario",
             fundo=COR_FUNDO,
@@ -1101,7 +1102,7 @@ class AplicativoGUI(tk.Tk):
 
         self.btn_selecionar_pendentes = self._botao(
             barra,
-            "Não extraídos",
+            "Marcar não extraídos",
             self._selecionar_pendentes,
             estilo="secundario",
             fundo=COR_FUNDO,
@@ -1113,7 +1114,7 @@ class AplicativoGUI(tk.Tk):
 
         self.btn_novos = self._botao(
             barra,
-            "Selecionar novas",
+            "Marcar novas",
             self._selecionar_novos,
             estilo="secundario",
             fundo=COR_FUNDO,
@@ -1137,7 +1138,7 @@ class AplicativoGUI(tk.Tk):
 
         self.btn_extrair_editais = self._botao(
             barra,
-            "Extrair selecionados",
+            "Extrair marcados",
             self._extrair_selecionados,
             estilo="primario",
             fundo=COR_FUNDO,
@@ -1147,6 +1148,19 @@ class AplicativoGUI(tk.Tk):
         )
         self.btn_extrair_editais.configure(state="disabled")
         self.btn_extrair_editais.pack(side="right", padx=(0, 6))
+
+        self.btn_retirar_marcados = self._botao(
+            barra,
+            "Retirar marcados",
+            self._retirar_marcados,
+            estilo="secundario",
+            fundo=COR_FUNDO,
+            altura=28,
+            padding=10,
+            fonte=(self._f_semibold, 8),
+        )
+        self.btn_retirar_marcados.configure(state="disabled")
+        self.btn_retirar_marcados.pack(side="right", padx=(0, 6))
 
         self.quadro_editais = self._cartao(
             aba,
@@ -1181,6 +1195,7 @@ class AplicativoGUI(tk.Tk):
         self.lbl_editais.pack(side="right")
 
         colunas = (
+            "marcado",
             "promotor",
             "numero",
             "modalidade",
@@ -1199,22 +1214,27 @@ class AplicativoGUI(tk.Tk):
             selectmode="extended",
         )
         titulos = {
-            "promotor": ("PROMOTOR", 165),
-            "numero": ("Nº DO PROCESSO", 95),
-            "modalidade": ("MODALIDADE", 85),
-            "lotes": ("LOTES", 36),
-            "disputa": ("DISPUTA", 92),
-            "fim": ("FIM PROPOSTAS", 95),
-            "situacao": ("SITUAÇÃO", 68),
-            "categorias": ("CATEGORIAS", 110),
-            "objeto": ("OBJETO", 180),
+            "marcado": ("☐", 28),
+            "promotor": ("PROMOTOR", 160),
+            "numero": ("Nº DO PROCESSO", 92),
+            "modalidade": ("MODALIDADE", 82),
+            "lotes": ("LOTES", 34),
+            "disputa": ("DISPUTA", 90),
+            "fim": ("FIM PROPOSTAS", 92),
+            "situacao": ("SITUAÇÃO", 66),
+            "categorias": ("CATEGORIAS", 105),
+            "objeto": ("OBJETO", 175),
         }
         for coluna, (titulo, largura) in titulos.items():
-            self.tree_editais.heading(coluna, text=titulo, anchor="w")
+            self.tree_editais.heading(
+                coluna,
+                text=titulo,
+                anchor="center" if coluna == "marcado" else "w",
+            )
             self.tree_editais.column(
                 coluna,
                 width=self._px(largura),
-                anchor="w",
+                anchor="center" if coluna == "marcado" else "w",
                 stretch=coluna == "objeto",
             )
         self.tree_editais.tag_configure("novo", background=COR_SITUACAO_NOVA)
@@ -1228,6 +1248,7 @@ class AplicativoGUI(tk.Tk):
             "ignorado", background=COR_SUPERFICIE_2, foreground=COR_TEXTO_SUAVE
         )
         self.tree_editais.grid(row=1, column=0, sticky="nsew")
+        self.tree_editais.bind("<Button-1>", self._ao_clicar_linha)
         self.tree_editais.bind("<Double-1>", self._abrir_edital)
         self.tree_editais.bind(
             "<<TreeviewSelect>>", self._atualizar_botoes_selecao
@@ -2276,6 +2297,7 @@ class AplicativoGUI(tk.Tk):
             SITUACAO_IGNORADO: "Descartada",
         }.get(situacao, "Nova")
         return (
+            "☑" if chave in self._marcados else "☐",
             edital.promotor,
             edital.numero,
             edital.modalidade,
@@ -2296,6 +2318,7 @@ class AplicativoGUI(tk.Tk):
         self._cancelar_datas = threading.Event()
         self._datas_tentadas.clear()
         self._extraidos_busca.clear()
+        self._marcados.clear()
 
         pasta = self._pasta_atual or pasta_saida_padrao()
         # Reaproveita as datas já carregadas em buscas anteriores.
@@ -2495,53 +2518,137 @@ class AplicativoGUI(tk.Tk):
                 )
             )
 
+    def _ao_clicar_linha(self, evento) -> str | None:
+        """Clique na coluna de marcação alterna o checkbox da linha."""
+        if self.tree_editais.identify_region(evento.x, evento.y) == "heading":
+            if self.tree_editais.identify_column(evento.x) == "#1":
+                self._alternar_todos_marcados()
+                return "break"
+            return None
+        iid = self.tree_editais.identify_row(evento.y)
+        coluna = self.tree_editais.identify_column(evento.x)
+        if iid and coluna == "#1":
+            self._alternar_marcado(iid)
+            self.tree_editais.selection_set(iid)
+            self.tree_editais.focus(iid)
+            self._atualizar_botoes_selecao()
+            return "break"
+        return None
+
+    def _alternar_marcado(self, iid: str) -> None:
+        try:
+            indice = int(iid)
+        except (TypeError, ValueError):
+            return
+        if not 0 <= indice < len(self._editais):
+            return
+        chave = chave_edital(self._editais[indice])
+        if chave in self._marcados:
+            self._marcados.discard(chave)
+        else:
+            self._marcados.add(chave)
+        if self.tree_editais.exists(iid):
+            self.tree_editais.item(
+                iid, values=self._valores_edital(indice, self._editais[indice])
+            )
+
+    def _atualizar_linhas_marcadas(self) -> None:
+        for iid in self.tree_editais.get_children():
+            try:
+                indice = int(iid)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= indice < len(self._editais):
+                self.tree_editais.item(
+                    iid,
+                    values=self._valores_edital(
+                        indice, self._editais[indice]
+                    ),
+                )
+
+    def _alternar_todos_marcados(self) -> None:
+        visiveis = {
+            chave_edital(self._editais[int(iid)])
+            for iid in self.tree_editais.get_children()
+        }
+        if not visiveis:
+            return
+        if visiveis <= self._marcados:
+            self._marcados -= visiveis
+        else:
+            self._marcados |= visiveis
+        self._atualizar_linhas_marcadas()
+        self._atualizar_botoes_selecao()
+
     def _selecionar_novos(self) -> None:
-        """Marca só as licitações novas."""
-        if not self._novos_iids and self.var_filtro_situacao.get() != "Novas":
+        """Marca as licitações que nunca apareceram antes."""
+        chaves = {
+            chave_edital(edital)
+            for edital in self._editais
+            if self._situacoes.get(chave_edital(edital)) == SITUACAO_NOVO
+        }
+        if not chaves:
+            messagebox.showinfo(
+                "BLL Compras", "Nenhuma licitação nova nesta busca."
+            )
+            return
+        self._marcados |= chaves
+        if self.var_filtro_situacao.get() not in ("Todas", "Novas"):
             self.var_filtro_situacao.set("Novas")
             self._render_editais()
-        if not self._novos_iids:
-            return
-        self.tree_editais.selection_set(self._novos_iids)
-        self.tree_editais.see(self._novos_iids[0])
+        else:
+            self._atualizar_linhas_marcadas()
         self._atualizar_botoes_selecao()
 
     def _selecionar_pendentes(self) -> None:
         """Marca os processos que ainda não têm planilha (novos ou pendentes)."""
-        iids = [
-            str(indice)
-            for indice, edital in enumerate(self._editais)
+        chaves = {
+            chave_edital(edital)
+            for edital in self._editais
             if self._situacoes.get(chave_edital(edital))
             in (SITUACAO_NOVO, SITUACAO_PENDENTE)
-        ]
-        if not iids:
+        }
+        if not chaves:
             messagebox.showinfo(
                 "BLL Compras",
                 "Todos os processos desta busca já têm planilha gerada.",
             )
             return
-        # Se o filtro esconde parte deles, volta para "Todas" antes de marcar.
+        self._marcados |= chaves
         if self.var_filtro_situacao.get() == "Extraídas":
             self.var_filtro_situacao.set("Todas")
             self._render_editais()
-        self.tree_editais.selection_set(iids)
-        self.tree_editais.see(iids[0])
+        else:
+            self._atualizar_linhas_marcadas()
         self._atualizar_botoes_selecao()
 
     def _selecionar_todos_editais(self) -> None:
-        self.tree_editais.selection_set(self.tree_editais.get_children())
+        """Marca todas as linhas visíveis."""
+        for iid in self.tree_editais.get_children():
+            try:
+                self._marcados.add(
+                    chave_edital(self._editais[int(iid)])
+                )
+            except (TypeError, ValueError, IndexError):
+                continue
+        self._atualizar_linhas_marcadas()
         self._atualizar_botoes_selecao()
 
     def _limpar_selecao_editais(self) -> None:
-        self.tree_editais.selection_remove(self.tree_editais.selection())
+        """Desmarca todas as linhas."""
+        self._marcados.clear()
+        self._atualizar_linhas_marcadas()
         self._atualizar_botoes_selecao()
 
     def _atualizar_botoes_selecao(self, _evento: object = None) -> None:
-        """Habilita as ações que dependem de uma linha selecionada."""
+        """Habilita as ações que dependem das marcações/seleção."""
         if self._em_execucao:
             return
         self.btn_extrair_editais.configure(
-            state="normal" if self.tree_editais.selection() else "disabled"
+            state="normal" if self._marcados else "disabled"
+        )
+        self.btn_retirar_marcados.configure(
+            state="normal" if self._marcados else "disabled"
         )
         self.btn_resumo.configure(
             state="normal" if self.tree_editais.selection() else "disabled"
@@ -2556,18 +2663,112 @@ class AplicativoGUI(tk.Tk):
             state="normal" if tem_planilha else "disabled"
         )
 
+    def _pasta_da_licitacao(self, chave: str) -> Path | None:
+        """Pasta do processo extraído, se o histórico apontar para um arquivo existente."""
+        pasta = self._pasta_atual or pasta_saida_padrao()
+        registro = carregar_historico(pasta).get(chave) or {}
+        arquivo = registro.get("arquivo")
+        if not isinstance(arquivo, str) or not arquivo:
+            return None
+        caminho = Path(arquivo)
+        return caminho.parent if caminho.is_file() else None
+
+    def _retirar_marcados(self) -> None:
+        """Remove da lista as licitações marcadas e apaga pastas extraídas."""
+        if not self._marcados:
+            return
+        chaves = list(self._marcados)
+        pastas = [self._pasta_da_licitacao(chave) for chave in chaves]
+        pastas = [pasta for pasta in pastas if pasta is not None]
+        texto = f"{len(chaves)} licitação(ões) sairão da lista e não voltarão nas próximas buscas."
+        if pastas:
+            texto += (
+                f"\n\n{len(pastas)} pasta(s) de processos já extraídos serão "
+                "movidas para a Lixeira (planilhas e documentos)."
+            )
+        if not messagebox.askyesno(
+            "Retirar licitações",
+            texto + "\n\nDeseja continuar?",
+            icon="warning",
+        ):
+            return
+
+        pasta_base = self._pasta_atual or pasta_saida_padrao()
+        movidas = 0
+        falhas: list[tuple[str, str]] = []
+        restantes: set[str] = set()
+        for chave in chaves:
+            pasta_processo = self._pasta_da_licitacao(chave)
+            if pasta_processo is not None:
+                try:
+                    mover_para_lixeira(pasta_processo)
+                    movidas += 1
+                except OSError as exc:
+                    falhas.append((pasta_processo.name, str(exc)))
+                    restantes.add(chave)
+                    continue
+            marcar_ignorado(pasta_base, chave, True)
+
+        self._marcados = restantes
+        self._situacoes = situacoes_editais(pasta_base, self._editais)
+        self._render_editais()
+        self._atualizar_resumo()
+        self._notificar()
+        self._carregar_planilhas_existentes()
+        self._registrar(
+            f"{len(chaves) - len(falhas)} licitação(ões) retirada(s) da lista; "
+            f"{movidas} pasta(s) movida(s) para a Lixeira.",
+            "sucesso" if not falhas else "aviso",
+        )
+        if falhas:
+            detalhe = "\n".join(
+                f"• {nome}: {erro}" for nome, erro in falhas[:5]
+            )
+            self._falhar_indicador(
+                f"{len(falhas)} pasta(s) não puderam ser movidas."
+            )
+            messagebox.showwarning(
+                "Retirar licitações",
+                f"{len(falhas)} pasta(s) não puderam ser movidas:\n\n{detalhe}",
+            )
+        else:
+            self._concluir_indicador(
+                f"{len(chaves)} licitação(ões) retirada(s) da lista.",
+                detalhe="Use o filtro Descartadas para reativar.",
+            )
+
     def _descartar_indice(self, indice: int, janela=None) -> None:
-        """Marca a licitação como descartada e remove da lista ativa."""
+        """Marca a licitação como descartada e remove a pasta, se existir."""
         if not 0 <= indice < len(self._editais):
             return
         edital = self._editais[indice]
         chave = chave_edital(edital)
         pasta = self._pasta_atual or pasta_saida_padrao()
+        pasta_processo = self._pasta_da_licitacao(chave)
+        if pasta_processo is not None and not messagebox.askyesno(
+            "Descartar da lista",
+            "Esta licitação já tem planilha gerada.\n\n"
+            f"A pasta {pasta_processo.name} será movida para a Lixeira.\n\n"
+            "Deseja continuar?",
+            icon="warning",
+        ):
+            return
+        if pasta_processo is not None:
+            try:
+                mover_para_lixeira(pasta_processo)
+            except OSError as exc:
+                messagebox.showerror(
+                    "Descartar da lista",
+                    f"Não foi possível mover a pasta para a Lixeira:\n\n{exc}",
+                )
+                return
         marcar_ignorado(pasta, chave, True)
+        self._marcados.discard(chave)
         self._situacoes = situacoes_editais(pasta, self._editais)
         self._render_editais()
         self._atualizar_resumo()
         self._notificar()
+        self._carregar_planilhas_existentes()
         self._registrar(
             f"Licitação descartada: {edital.promotor} — {edital.numero}",
             "aviso",
@@ -2921,54 +3122,47 @@ class AplicativoGUI(tk.Tk):
             ).pack(side="right", padx=(0, 8))
 
     def _extrair_selecionados(self) -> None:
-        """Extrai as planilhas dos editais marcados na aba de resultados."""
+        """Extrai as planilhas das licitações marcadas com o checkbox."""
         if self._em_execucao:
             return
-
-        selecionados = self.tree_editais.selection()
-        if not selecionados:
+        if not self._marcados:
             messagebox.showwarning(
                 "BLL Compras",
-                "Selecione pelo menos um edital na lista.\n\n"
-                "Use Ctrl/Shift para vários ou o botão 'Selecionar todos'.",
+                "Marque pelo menos uma licitação na coluna da esquerda.\n\n"
+                "Use os botões 'Marcar todos' ou 'Marcar não extraídos'.",
             )
             return
 
+        por_chave = {
+            chave_edital(edital): edital for edital in self._editais
+        }
         urls: list[str] = []
-        vistos: set[str] = set()
         repetidos = 0
-        for item in selecionados:
-            try:
-                indice = int(item)
-            except (TypeError, ValueError):
+        for chave in list(self._marcados):
+            edital = por_chave.get(chave)
+            if edital is None:
                 continue
-            if not 0 <= indice < len(self._editais):
-                continue
-            edital = self._editais[indice]
-            chave = chave_edital(edital)
             if (
-                chave in vistos
-                or chave in self._extraidos_busca
+                chave in self._extraidos_busca
                 or self._situacoes.get(chave)
                 in (SITUACAO_EXTRAIDO, SITUACAO_IGNORADO)
             ):
                 repetidos += 1
                 continue
-            vistos.add(chave)
             urls.append(edital.url)
 
         if not urls:
             messagebox.showinfo(
                 "BLL Compras",
-                "Os editais selecionados já têm planilha gerada.\n\n"
-                "Use a aba Planilhas geradas ou faça uma nova busca.",
+                "As licitações marcadas já foram extraídas ou descartadas.\n\n"
+                "Use a aba Planilhas geradas ou marque outras licitações.",
             )
             return
 
         if repetidos:
             self._registrar(
-                f"{repetidos} edital(is) repetido(s) ou já extraído(s) "
-                "foram ignorados.",
+                f"{repetidos} licitação(ões) já extraída(s) ou descartada(s) "
+                "foram ignoradas.",
                 "aviso",
             )
 
@@ -2980,10 +3174,19 @@ class AplicativoGUI(tk.Tk):
         ):
             return
 
+        self._marcados.clear()
+        self._atualizar_linhas_marcadas()
+        self._atualizar_botoes_selecao()
         self._extrair_urls(urls)
 
-    def _abrir_edital(self, _evento: object = None) -> None:
+    def _abrir_edital(self, evento: object = None) -> None:
         """Duplo clique abre a página do processo no navegador padrão."""
+        if (
+            evento is not None
+            and hasattr(evento, "x")
+            and self.tree_editais.identify_column(evento.x) == "#1"
+        ):
+            return
         selecionado = self.tree_editais.selection()
         if not selecionado:
             return
@@ -3083,6 +3286,7 @@ class AplicativoGUI(tk.Tk):
 
         # Ações de seleção e limpeza ficam desabilitadas durante a execução.
         self.btn_extrair_editais.configure(state="disabled")
+        self.btn_retirar_marcados.configure(state="disabled")
         self.btn_resumo.configure(state="disabled")
         self.btn_documentos.configure(state="disabled")
         self.btn_remover_planilha.configure(state="disabled")
