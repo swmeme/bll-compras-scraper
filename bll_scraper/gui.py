@@ -67,7 +67,7 @@ from .documentos_gui import JanelaDocumentos
 logger = logging.getLogger("bll_scraper")
 
 TITULO = "BLL Compras — Extrator de Licitações"
-VERSAO = "2.8.1"
+VERSAO = "2.8.2"
 FAMILIA_TEXTO = "Segoe UI Variable Text"
 FAMILIA_DISPLAY = "Segoe UI Variable Display"
 FAMILIA_SEMIBOLD = "Segoe UI Semibold"
@@ -868,7 +868,9 @@ class AplicativoGUI(tk.Tk):
 
     def _mostrar_aba(self, frame: object) -> None:
         self._aba_atual = frame
-        frame.tkraise()
+        # Em um Canvas, tkraise() sobe itens do desenho, não a página.
+        # O comando Tk "raise" funciona para qualquer widget-filho.
+        frame.tk.call("raise", frame._w)
         self._atualizar_nav()
         titulo, subtitulo = self._titulos_pagina.get(
             frame, ("BLL Compras", "")
@@ -2011,6 +2013,7 @@ class AplicativoGUI(tk.Tk):
         pasta_processo = caminho.parent
         if (
             pasta_processo.resolve() == pasta_base.resolve()
+            or pasta_base.resolve() not in pasta_processo.resolve().parents
             or not caminho.is_file()
         ):
             messagebox.showwarning(
@@ -2665,13 +2668,17 @@ class AplicativoGUI(tk.Tk):
 
     def _pasta_da_licitacao(self, chave: str) -> Path | None:
         """Pasta do processo extraído, se o histórico apontar para um arquivo existente."""
-        pasta = self._pasta_atual or pasta_saida_padrao()
+        pasta = Path(
+            self._pasta_atual or pasta_saida_padrao()
+        ).resolve()
         registro = carregar_historico(pasta).get(chave) or {}
         arquivo = registro.get("arquivo")
         if not isinstance(arquivo, str) or not arquivo:
             return None
-        caminho = Path(arquivo)
-        return caminho.parent if caminho.is_file() else None
+        caminho = Path(arquivo).resolve()
+        if caminho.is_file() and pasta in caminho.parents:
+            return caminho.parent
+        return None
 
     def _retirar_marcados(self) -> None:
         """Remove da lista as licitações marcadas e apaga pastas extraídas."""

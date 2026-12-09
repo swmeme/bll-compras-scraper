@@ -164,7 +164,7 @@ gerar_instalador.bat
 O script usa o Python do `.venv`, instala o PyInstaller dentro dele (sem mexer
 no Python global), gera `dist\BLL Compras\BLL Compras.exe`, testa o executável e
 compila o instalador em
-`dist\Instalador BLL Compras 2.8.1.exe`.
+`dist\Instalador BLL Compras 2.8.2.exe`.
 
 O executável é **onedir** (pasta com `BLL Compras.exe` e `_internal`), o que
 inicia mais rápido que um `.exe` único e facilita o instalador. O `selenium-manager`
@@ -194,7 +194,7 @@ abaixo.
 
 ### Programa instalável (`.exe`) — recomendado para uso normal
 
-1. Rode **`Instalador BLL Compras 2.8.1.exe`**.
+1. Rode **`Instalador BLL Compras 2.8.2.exe`**.
 2. O programa é instalado em `%LOCALAPPDATA%\Programs\BLL Compras` (não pede
    senha de administrador) e cria atalhos na área de trabalho e no menu Iniciar.
 3. Abra pelo atalho **BLL Compras**.
